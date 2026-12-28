@@ -1,4 +1,4 @@
-// USB bridge control pack `xybridge`, version 1 (bridge/README.md): assign up to 8 USB host audio
+// USB bridge control pack `iobridge`, version 1 (bridge/README.md): assign up to 8 USB host audio
 // channels to the Field tape tracks through a settings menu, with low-latency, latency-compensated
 // USB direct monitoring of one stereo pair and 1/8" line input direct monitoring.
 //
@@ -12,13 +12,13 @@
 // Up to 8 mono channels, 4 stereo pairs, or any mix fit in the 8 tape tracks.
 //
 // The menu opens from the Field's own settings: shift + COM (settings), PACKS, press the ochre knob
-// on `xybridge`. The page draws on the base's blank page:
+// on `iobridge`. The page draws on the base's blank page:
 //   BLUE knob   select track 1..8
 //   RED knob    set the selected track's source (OFF, MONO 1..8, ST 1+2..7+8, MIDI)
 //   OCHRE knob  USB monitor pair (off, 1+2, 3+4, 5+6, 7+8; off by default)
 //   GREY knob   latency target (low = 192 frames, about 4.4 ms; safe = 512 frames, about 11.6 ms)
 //   T1          close the page (the settings screen returns)
-// Track assignments are kept in xybridge.bin in the pack's hidden folder. USB monitor pair and latency
+// Track assignments are kept in iobridge.bin in the pack's hidden folder. USB monitor pair and latency
 // are the pack's two base options (level 6 options ask), kept in the unit's .options file.
 //
 // 1/8" line input: when this pack joins the bridge it calls op1f_bridge_input_monitor(card, 1), and it
@@ -28,15 +28,15 @@
 // on every path, so the jack input is heard directly with no latency and is never tracked: only the USB
 // channels selected by the map are recorded. Turn the Field's input gain to suit the source.
 //
-// USB direct monitoring: the base calls xybridge_monitor_in every audio block with the selected stereo
+// USB direct monitoring: the base calls iobridge_monitor_in every audio block with the selected stereo
 // pair from the same drained block that is written to tape (latency compensated: what is heard has
 // the ring target's delay and lines up with the recorded tape and the other tape tracks). The
-// master_out stage `xybridge_monitor` adds that stereo pair into the unit's output with saturation.
+// master_out stage `iobridge_monitor` adds that stereo pair into the unit's output with saturation.
 // USB monitoring is silence with no stream, while priming, or when the monitor option is off (the
 // default: the 1/8" line monitor is the normal low-latency monitor, so the two do not double the
 // same source). Base 86's servo spreads its rare one-frame clock corrections smoothly over a block.
 //
-// Audio-thread rules in xybridge_block, xybridge_fill, xybridge_monitor_in and xybridge_monitor: no
+// Audio-thread rules in iobridge_block, iobridge_fill, iobridge_monitor_in and iobridge_monitor: no
 // line logged, no float, no division, no allocation, no base or firmware call. Settings changes on
 // the key/display threads write single words the audio thread reads once per block.
 //
@@ -71,6 +71,7 @@ extern "C" volatile unsigned op1f_bridge_usb_bits OP1F_NAMED("op1f_bridge_usb_bi
 extern "C" volatile unsigned op1f_bridge_usb_rate OP1F_NAMED("op1f_bridge_usb_rate") __attribute__((weak));
 extern "C" volatile unsigned op1f_bridge_usb_resampled OP1F_NAMED("op1f_bridge_usb_resampled") __attribute__((weak));
 extern "C" volatile unsigned op1f_bridge_fmt_errors OP1F_NAMED("op1f_bridge_fmt_errors") __attribute__((weak));
+extern "C" volatile unsigned op1f_bridge_monitor_channels OP1F_NAMED("op1f_bridge_monitor_channels") __attribute__((weak));
 extern "C" volatile unsigned op1f_bridge_fill OP1F_NAMED("op1f_bridge_fill") __attribute__((weak));
 
 // Base option helpers (base 32+), weak so the pack still loads on an older base.
@@ -78,10 +79,10 @@ extern "C" int op1f_option(const Op1fCard* card, unsigned option) OP1F_NAMED("op
 extern "C" int op1f_option_set(const Op1fCard* card, unsigned option, unsigned value) OP1F_NAMED("op1f_option_set") __attribute__((weak));
 
 // The pack's own card, generated from recipe.json by tools/pack_build.py.
-extern "C" const Op1fCard op1f_card_xybridge OP1F_NAMED("op1f_card_xybridge");
+extern "C" const Op1fCard op1f_card_iobridge OP1F_NAMED("op1f_card_iobridge");
 
-static const char LOG_FILE[] = "op1f/xybridge.cpp";
-static const char SAVED[] = "xybridge.bin";
+static const char LOG_FILE[] = "op1f/iobridge.cpp";
+static const char SAVED[] = "iobridge.bin";
 
 enum {
     TRACKS = 8,
@@ -104,7 +105,7 @@ enum {
     TARGET_LOW = 192,
     TARGET_SAFE = 512,
     FILE_WORDS = 3,
-    FILE_MAGIC = 0x58424942u,       // "XBIB"
+    FILE_MAGIC = 0x49424f49u,       // "IOBI"
     FOLDER = 0,
     PAGE_W = 480
 };
@@ -146,8 +147,8 @@ static inline u32 word(const volatile unsigned* p) {
 
 // ---------------------------------------------------------------- audio thread
 
-extern "C" void xybridge_block(unsigned seq, const int* const channels[8], unsigned flags) OP1F_NAMED("xybridge_block");
-extern "C" void xybridge_block(unsigned seq, const int* const channels[8], unsigned flags) {
+extern "C" void iobridge_block(unsigned seq, const int* const channels[8], unsigned flags) OP1F_NAMED("iobridge_block");
+extern "C" void iobridge_block(unsigned seq, const int* const channels[8], unsigned flags) {
     (void)seq;
     for (u32 c = 0; c < (u32)CHANNELS; ++c) {
         const i32* in = channels != 0 ? channels[c] : 0;
@@ -160,8 +161,8 @@ extern "C" void xybridge_block(unsigned seq, const int* const channels[8], unsig
     (void)flags;
 }
 
-extern "C" unsigned xybridge_fill(unsigned armed, int* const left[8], int* const right[8]) OP1F_NAMED("xybridge_fill");
-extern "C" unsigned xybridge_fill(unsigned armed, int* const left[8], int* const right[8]) {
+extern "C" unsigned iobridge_fill(unsigned armed, int* const left[8], int* const right[8]) OP1F_NAMED("iobridge_fill");
+extern "C" unsigned iobridge_fill(unsigned armed, int* const left[8], int* const right[8]) {
     u32 done = 0u;
     if (left == 0 || right == 0) return 0u;
     for (u32 t = 0; t < (u32)TRACKS; ++t) {
@@ -195,8 +196,8 @@ extern "C" unsigned xybridge_fill(unsigned armed, int* const left[8], int* const
 
 // Called by the base audio place every block (audio thread) with the selected monitor pair from the
 // same drained block that is written to tape; zeros when off or no stream.
-extern "C" void xybridge_monitor_in(const int* left, const int* right, unsigned frames, unsigned flags) OP1F_NAMED("xybridge_monitor_in");
-extern "C" void xybridge_monitor_in(const int* left, const int* right, unsigned frames, unsigned flags) {
+extern "C" void iobridge_monitor_in(const int* left, const int* right, unsigned frames, unsigned flags) OP1F_NAMED("iobridge_monitor_in");
+extern "C" void iobridge_monitor_in(const int* left, const int* right, unsigned frames, unsigned flags) {
     (void)flags;
     u32 n = frames > (u32)BLOCK ? (u32)BLOCK : frames;
     u32 nz = 0u;
@@ -212,8 +213,8 @@ extern "C" void xybridge_monitor_in(const int* left, const int* right, unsigned 
 }
 
 // Master out stage: add the latency-compensated direct monitor pair to the unit's output.
-extern "C" void xybridge_monitor(const Op1fBlock* now) OP1F_NAMED("xybridge_monitor");
-extern "C" void xybridge_monitor(const Op1fBlock* now) {
+extern "C" void iobridge_monitor(const Op1fBlock* now) OP1F_NAMED("iobridge_monitor");
+extern "C" void iobridge_monitor(const Op1fBlock* now) {
     if (now == 0 || now->bytes < (u32)BLOCK_LEVEL_6) return;
     if (now->left == 0 || now->right == 0) return;
     if (mon_nonzero == 0u) return;
@@ -227,21 +228,21 @@ extern "C" void xybridge_monitor(const Op1fBlock* now) {
 }
 
 static const Op1fBridgeAudio AUDIO = {
-    sizeof(Op1fBridgeAudio), 0, xybridge_block, xybridge_monitor_in
+    sizeof(Op1fBridgeAudio), 0, iobridge_block, iobridge_monitor_in
 };
-static const Op1fBridgeRecord RECORD = { sizeof(Op1fBridgeRecord), 0, xybridge_fill };
+static const Op1fBridgeRecord RECORD = { sizeof(Op1fBridgeRecord), 0, iobridge_fill };
 
 // ---------------------------------------------------------------- input and open (key thread / display)
 
 // Called on the display thread before frame functions when the owner presses the ochre knob on this
 // pack under settings PACKS. The page itself opens at the next frame (op1f_page_show from a frame).
-extern "C" void xybridge_open(void) OP1F_NAMED("xybridge_open");
-extern "C" void xybridge_open(void) {
+extern "C" void iobridge_open(void) OP1F_NAMED("iobridge_open");
+extern "C" void iobridge_open(void) {
     open_req = 1u;
 }
 
-extern "C" int xybridge_input(const Op1fInput* e) OP1F_NAMED("xybridge_input");
-extern "C" int xybridge_input(const Op1fInput* e) {
+extern "C" int iobridge_input(const Op1fInput* e) OP1F_NAMED("iobridge_input");
+extern "C" int iobridge_input(const Op1fInput* e) {
     if (e == 0 || e->bytes < (u32)INPUT_LEVEL_2) return 0;
     if (e->what == (u32)OP1F_UP) return 1;                    // up of a key whose down this pack took
     if (!e->mine) return 0;                                   // only while the page is shown
@@ -353,7 +354,7 @@ static u32 monitor_label(char* out, u32 room, u32 opt) {
 
 static void load_file(void) {
     for (u32 t = 0; t < (u32)TRACKS; ++t) track_map[t] = t + 1u;   // default: track n <- mono channel n
-    int got = op1f_read(&op1f_card_xybridge, FOLDER, SAVED, state.file, sizeof state.file);
+    int got = op1f_read(&op1f_card_iobridge, FOLDER, SAVED, state.file, sizeof state.file);
     if (got == (int)sizeof state.file && state.file[0] == (u32)FILE_MAGIC) {
         u32 w1 = state.file[1], w2 = state.file[2];
         u32 codes[TRACKS];
@@ -363,14 +364,14 @@ static void load_file(void) {
         for (u32 i = 0; i < (u32)TRACKS; ++i) if (codes[i] >= (u32)SOURCES) ok = 0u;
         if (ok != 0u) {
             for (u32 t = 0; t < (u32)TRACKS; ++t) track_map[t] = codes[t];
-            op1f_log(3, LOG_FILE, 1, "xybridge: track map read from xybridge.bin");
+            op1f_log(3, LOG_FILE, 1, "iobridge: track map read from iobridge.bin");
             return;
         }
-        op1f_log(2, LOG_FILE, 2, "xybridge: xybridge.bin has a bad track code; default map used");
+        op1f_log(2, LOG_FILE, 2, "iobridge: iobridge.bin has a bad track code; default map used");
         return;
     }
     if (got < 0 && got != OP1F_NO_FILE)
-        op1f_log(2, LOG_FILE, 3, "xybridge: xybridge.bin not read (answer %d); default map used", got);
+        op1f_log(2, LOG_FILE, 3, "iobridge: iobridge.bin not read (answer %d); default map used", got);
 }
 
 static void save_file(void) {
@@ -380,7 +381,7 @@ static void save_file(void) {
     state.file[0] = (u32)FILE_MAGIC;
     state.file[1] = w1;
     state.file[2] = w2;
-    int answer = op1f_write(&op1f_card_xybridge, FOLDER, SAVED, state.file, sizeof state.file);
+    int answer = op1f_write(&op1f_card_iobridge, FOLDER, SAVED, state.file, sizeof state.file);
     if (answer == (int)sizeof state.file) {
         state.changed = 0u;
         state.to_write = 0u;
@@ -389,7 +390,7 @@ static void save_file(void) {
     } else {
         state.changed = 0u;
         state.to_write = 0u;
-        op1f_log(2, LOG_FILE, 4, "xybridge: xybridge.bin could not be written (answer %d)", answer);
+        op1f_log(2, LOG_FILE, 4, "iobridge: iobridge.bin could not be written (answer %d)", answer);
     }
 }
 
@@ -405,7 +406,7 @@ static int knob_steps(volatile int* total, int* seen, int* acc) {
 }
 
 static void paint(void* canvas) {
-    op1f_paint_text(canvas, 16, 8, "USB BRIDGE", LIGHT_GREY, 2);
+    op1f_paint_text(canvas, 16, 8, "IOBRIDGE", LIGHT_GREY, 2);
     char line[96];
     u32 n = 0u;
     u32 ch = word(&op1f_bridge_usb_channels);
@@ -476,8 +477,8 @@ static void paint(void* canvas) {
     op1f_paint_text(canvas, 16, 210, line, state.clip_free >= 0 && state.clip_free < 32 ? BRIDGE_RED : DIM_GREY, 1);
 }
 
-extern "C" void xybridge_frame(const Op1fFrame* now) OP1F_NAMED("xybridge_frame");
-extern "C" void xybridge_frame(const Op1fFrame* now) {
+extern "C" void iobridge_frame(const Op1fFrame* now) OP1F_NAMED("iobridge_frame");
+extern "C" void iobridge_frame(const Op1fFrame* now) {
     if (now == 0 || now->bytes < (u32)FRAME_LEVEL_4) return;
     if (!state.started) {
         state.started = 1u;
@@ -492,58 +493,62 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
         state.applied_mask = 0xffffffffu;
         load_file();
         if (&op1f_option != 0) {
-            int mo = op1f_option(&op1f_card_xybridge, 0);
+            int mo = op1f_option(&op1f_card_iobridge, 0);
             if (mo >= 0 && mo < MONITORS) state.monitor_opt = (u32)mo;
-            int lt = op1f_option(&op1f_card_xybridge, 1);
+            int lt = op1f_option(&op1f_card_iobridge, 1);
             if (lt >= 0 && lt < LATENCIES) state.latency_opt = (u32)lt;
         }
         int have = (&op1f_bridge_1 != 0 && &op1f_bridge_audio_join != 0 &&
                     &op1f_bridge_record_join != 0 && &op1f_bridge_arm != 0);
         if (have) {
-            int audio = op1f_bridge_audio_join(&op1f_card_xybridge, &AUDIO);
-            int record = op1f_bridge_record_join(&op1f_card_xybridge, &RECORD);
+            int audio = op1f_bridge_audio_join(&op1f_card_iobridge, &AUDIO);
+            int record = op1f_bridge_record_join(&op1f_card_iobridge, &RECORD);
             if (audio == 1 && record == 1) {
                 state.joined = 1u;
                 if (&op1f_bridge_input_monitor != 0) {
-                    if (op1f_bridge_input_monitor(&op1f_card_xybridge, 1u) == 1) {
+                    if (op1f_bridge_input_monitor(&op1f_card_iobridge, 1u) == 1) {
                         state.line_mon = 1u;
-                        op1f_log(3, LOG_FILE, 17, "xybridge: 1/8 in direct input monitoring on; the jack input is heard directly and not recorded (USB map picks the tracks; re-applied each frame while active)");
+                        op1f_log(3, LOG_FILE, 17, "iobridge: 1/8 in direct input monitoring on; the jack input is heard directly and not recorded (USB map picks the tracks; re-applied each frame while active)");
                     } else {
-                        op1f_log(2, LOG_FILE, 18, "xybridge: the base refused the 1/8 in direct input monitor");
+                        op1f_log(2, LOG_FILE, 18, "iobridge: the base refused the 1/8 in direct input monitor");
                     }
                 } else {
-                    op1f_log(2, LOG_FILE, 18, "xybridge: this base has no 1/8 in direct input monitor; update base.pack");
+                    op1f_log(2, LOG_FILE, 18, "iobridge: this base has no 1/8 in direct input monitor; update base.pack");
                 }
-                op1f_log(3, LOG_FILE, 5, "xybridge: joined the bridge; default tracks 1..8 = mono USB 1..8; USB monitor off; latency low (192 frames)");
+                char ml[12];
+                monitor_label(ml, sizeof ml, state.monitor_opt);
+                u32 tgt = state.latency_opt == (u32)LATENCY_LOW ? (u32)TARGET_LOW : (u32)TARGET_SAFE;
+                op1f_log(3, LOG_FILE, 5, "iobridge: joined the bridge; %u armed audio track(s); USB monitor %s; latency %s (%u frames)",
+                         popcount8(audio_mask_from_map()), ml, state.latency_opt == (u32)LATENCY_LOW ? "low" : "safe", tgt);
             } else {
-                if (audio == 1 && &op1f_bridge_end != 0) op1f_bridge_end(&op1f_card_xybridge);
+                if (audio == 1 && &op1f_bridge_end != 0) op1f_bridge_end(&op1f_card_iobridge);
                 state.busy = 1u;
-                op1f_log(2, LOG_FILE, 6, "xybridge: the bridge is busy (audio=%d record=%d); remove the other bridge pack (s3test)", audio, record);
+                op1f_log(2, LOG_FILE, 6, "iobridge: the bridge is busy (audio=%d record=%d); remove the other bridge pack (s3test)", audio, record);
             }
         } else {
             state.no_base = 1u;
-            op1f_log(2, LOG_FILE, 7, "xybridge: base has no bridge API (needs base 86 with the bridge sink and record place)");
+            op1f_log(2, LOG_FILE, 7, "iobridge: base has no bridge API (needs base 86 with the bridge sink and record place)");
         }
     }
 
     // Page open from settings PACKS: show the blank page from this frame (allowed here).
     if (open_req != 0u) {
         open_req = 0u;
-        if (op1f_page_show(&op1f_card_xybridge, 0, 0) == 0)
-            op1f_log(2, LOG_FILE, 8, "xybridge: the base refused the page");
+        if (op1f_page_show(&op1f_card_iobridge, 0, 0) == 0)
+            op1f_log(2, LOG_FILE, 8, "iobridge: the base refused the page");
     }
     if (close_req != 0u) {
         close_req = 0u;
-        op1f_page_close(&op1f_card_xybridge);
+        op1f_page_close(&op1f_card_iobridge);
     }
 
-    u32 shown = now->page == &op1f_card_xybridge ? 1u : 0u;
+    u32 shown = now->page == &op1f_card_iobridge ? 1u : 0u;
     if (shown && !state.shown) {
-        op1f_log(3, LOG_FILE, 9, "xybridge: page opened");
+        op1f_log(3, LOG_FILE, 9, "iobridge: page opened");
     }
     if (!shown && state.shown) {
         if (state.changed != 0u) state.to_write = 1u;
-        op1f_log(3, LOG_FILE, 10, "xybridge: page closed; map has %u armed audio track(s)", popcount8(audio_mask_from_map()));
+        op1f_log(3, LOG_FILE, 10, "iobridge: page closed; map has %u armed audio track(s)", popcount8(audio_mask_from_map()));
     }
     state.shown = shown;
 
@@ -560,7 +565,7 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
             state.to_write = 0u;
             char lab[16];
             source_label(lab, sizeof lab, (u32)code);
-            op1f_log(3, LOG_FILE, 11, "xybridge: track %d <- %.15s", state.sel + 1, lab);
+            op1f_log(3, LOG_FILE, 11, "iobridge: track %d <- %.15s", state.sel + 1, lab);
         }
     }
 
@@ -571,10 +576,10 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
         while (v >= MONITORS) v -= MONITORS;
         if ((u32)v != state.monitor_opt) {
             state.monitor_opt = (u32)v;
-            if (&op1f_option_set != 0) op1f_option_set(&op1f_card_xybridge, 0u, (u32)v);
+            if (&op1f_option_set != 0) op1f_option_set(&op1f_card_iobridge, 0u, (u32)v);
             char ml[12];
             monitor_label(ml, sizeof ml, (u32)v);
-            op1f_log(3, LOG_FILE, 12, "xybridge: USB monitor %s", ml);
+            op1f_log(3, LOG_FILE, 12, "iobridge: USB monitor %s", ml);
         }
     }
 
@@ -585,17 +590,17 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
         while (v >= LATENCIES) v -= LATENCIES;
         if ((u32)v != state.latency_opt) {
             state.latency_opt = (u32)v;
-            if (&op1f_option_set != 0) op1f_option_set(&op1f_card_xybridge, 1u, (u32)v);
-            op1f_log(3, LOG_FILE, 13, "xybridge: latency %s (%u frames)", v == LATENCY_LOW ? "low" : "safe",
+            if (&op1f_option_set != 0) op1f_option_set(&op1f_card_iobridge, 1u, (u32)v);
+            op1f_log(3, LOG_FILE, 13, "iobridge: latency %s (%u frames)", v == LATENCY_LOW ? "low" : "safe",
                      v == LATENCY_LOW ? TARGET_LOW : TARGET_SAFE);
         }
     }
 
     // Base options can also change on the base side; read them back each frame (one byte each).
     if (&op1f_option != 0) {
-        int mo = op1f_option(&op1f_card_xybridge, 0);
+        int mo = op1f_option(&op1f_card_iobridge, 0);
         if (mo >= 0 && mo < MONITORS) state.monitor_opt = (u32)mo;
-        int lt = op1f_option(&op1f_card_xybridge, 1);
+        int lt = op1f_option(&op1f_card_iobridge, 1);
         if (lt >= 0 && lt < LATENCIES) state.latency_opt = (u32)lt;
     }
 
@@ -603,7 +608,7 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
         // Re-apply the 1/8" line direct monitor each frame: stock input changes are overridden and the monitor and the
         // zero-input record rule stay on for as long as this pack holds the bridge.
         if (state.line_mon != 0u && &op1f_bridge_input_monitor != 0)
-            op1f_bridge_input_monitor(&op1f_card_xybridge, 1u);
+            op1f_bridge_input_monitor(&op1f_card_iobridge, 1u);
         if (state.monitor_opt != state.applied_monitor && &op1f_bridge_monitor != 0) {
             unsigned left = 8u, right = 8u;
             if (state.monitor_opt >= 1u && state.monitor_opt < (u32)MONITORS) {
@@ -611,20 +616,24 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
                 left = p * 2u;
                 right = p * 2u + 1u;
             }
-            if (op1f_bridge_monitor(&op1f_card_xybridge, left, right) == 1)
+            if (op1f_bridge_monitor(&op1f_card_iobridge, left, right) == 1) {
                 state.applied_monitor = state.monitor_opt;
+                char ml[12];
+                monitor_label(ml, sizeof ml, state.monitor_opt);
+                op1f_log(3, LOG_FILE, 20, "iobridge: USB monitor pair %s is set in the base", ml);
+            }
         }
         u32 want_target = state.latency_opt == (u32)LATENCY_LOW ? (u32)TARGET_LOW : (u32)TARGET_SAFE;
         if (state.applied_target != want_target && &op1f_bridge_set_target != 0) {
-            if (op1f_bridge_set_target(&op1f_card_xybridge, want_target) == 1)
+            if (op1f_bridge_set_target(&op1f_card_iobridge, want_target) == 1)
                 state.applied_target = want_target;
         }
         u32 mask = audio_mask_from_map();
         if (mask != state.applied_mask) {
-            if (op1f_bridge_arm(&op1f_card_xybridge, mask) == 1)
+            if (op1f_bridge_arm(&op1f_card_iobridge, mask) == 1)
                 state.applied_mask = mask;
         }
-        if (&op1f_bridge_tempo_follow != 0) op1f_bridge_tempo_follow(&op1f_card_xybridge);
+        if (&op1f_bridge_tempo_follow != 0) op1f_bridge_tempo_follow(&op1f_card_iobridge);
     }
 
     // Clip store free records: stock LIFT and DROP fail when the 512-record clip store is full. Show the count on
@@ -634,7 +643,7 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
         if (state.clip_free >= 0 && state.clip_free < 32) {
             if (state.clip_free != state.clip_warn) {
                 state.clip_warn = state.clip_free;
-                op1f_log(2, LOG_FILE, 19, "xybridge: clip store low: %d free clip slot(s); LIFT and DROP need a free slot", state.clip_free);
+                op1f_log(2, LOG_FILE, 19, "iobridge: clip store low: %d free clip slot(s); LIFT and DROP need a free slot", state.clip_free);
             }
         } else {
             state.clip_warn = -1;
@@ -650,10 +659,10 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
         state.last_usb_bits = bits;
         state.last_usb_rate = rate;
         if (ch != 0u)
-            op1f_log(3, LOG_FILE, 14, "xybridge: USB host audio format %u ch, %u bits, %u Hz%s", ch, bits, rate,
+            op1f_log(3, LOG_FILE, 14, "iobridge: USB host audio format %u ch, %u bits, %u Hz%s", ch, bits, rate,
                      word(&op1f_bridge_usb_resampled) != 0u ? " (resampled 48k to 44.1k)" : "");
         else
-            op1f_log(3, LOG_FILE, 15, "xybridge: no USB host audio stream format yet");
+            op1f_log(3, LOG_FILE, 15, "iobridge: no USB host audio stream format yet");
     }
 
     if (!now->disk && state.to_write != 0u) save_file();
@@ -666,11 +675,12 @@ extern "C" void xybridge_frame(const Op1fFrame* now) {
         if (state.countdown == 4u) {                          // one status line every 2 s while running
             state.countdown = 0u;
             op1f_log(3, LOG_FILE, 16,
-                     "xybridge: usb=%uch/%ubit/%uHz resample=%u fill=%u tgt=%u blocks=%u fills=%u takes=%u under=%u over=%u drop=%u dup=%u mon_calls=%u mon_blocks=%u fmt_err=%u",
+                     "iobridge: usb=%uch/%ubit/%uHz resample=%u fill=%u tgt=%u blocks=%u fills=%u takes=%u under=%u over=%u drop=%u dup=%u mon_calls=%u mon_blocks=%u mon_sel=%x fmt_err=%u",
                      ch, bits, rate, word(&op1f_bridge_usb_resampled), word(&op1f_bridge_fill),
                      state.applied_target, word(&op1f_bridge_blocks), fill_calls, word(&op1f_bridge_takes),
                      word(&op1f_bridge_underruns), word(&op1f_bridge_overruns), word(&op1f_bridge_drops),
-                     word(&op1f_bridge_dups), mon_live_calls, mon_blocks, word(&op1f_bridge_fmt_errors));
+                     word(&op1f_bridge_dups), mon_live_calls, mon_blocks, word(&op1f_bridge_monitor_channels),
+                     word(&op1f_bridge_fmt_errors));
         }
     }
 }

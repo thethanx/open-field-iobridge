@@ -1,30 +1,33 @@
-# OP-XY / USB host audio → OP-1 field bridge (`xybridge`)
+# IOBRIDGE — USB host audio → OP-1 field tape
 
-This project sends the audio of an OP-XY — or any class-compliant USB host audio device the OP-1 field opens, up to 8 channels — into the OP-1 field tape tracks over USB. It has three parts:
+IOBRIDGE (formerly `xybridge`) sends the audio of an OP-XY — or any class-compliant USB host audio device the OP-1 field opens, up to 8 channels — into the OP-1 field tape tracks over USB. It has three parts:
 
 - **`base.pack`** (open-field base 86 sources + patch): receives the USB host audio, decodes it, and writes the armed tape tracks during a take (tracks 1–4, and 5–8 with `8 tracks` v27).
-- **`xybridge.pack`**: a settings page that maps each Field tape track to OFF, MONO 1..8, ST 1+2 / 3+4 / 5+6 / 7+8, or MIDI; sets the USB latency target; and keeps the Field's 1/8" input on direct input monitoring.
+- **`iobridge.pack`** (formerly `xybridge.pack`): a settings page that maps each Field tape track to OFF, MONO 1..8, ST 1+2 / 3+4 / 5+6 / 7+8, or MIDI; selects the USB latency target; and keeps the Field's 1/8" input on direct input monitoring.
 - **`8 tracks.pack` v27**: the existing open-field `8 tracks` pack, with one export (`op1f_cache_tracks`) added so the bridge can write tracks 5–8.
 
 **No firmware bytes are in this repository.** The patches contain code and hook addresses for OS 1.7.3+0 only. Use the field on OS 1.7.3+0; do not update it to 1.7.6.
 
 ## What is new (28 December 2026)
 
-- **1/8" direct input monitoring.** While `xybridge` holds the bridge, the base turns on the Field's line input (1/8" jack) with direct input monitoring on. Plug any physical output into the 1/8" input to hear it directly with no added latency. The jack input is **not recorded**: the base gives the stock record step zero input on every path while the monitor is held, so only the USB channels chosen in the menu are tracked.
-- **Smooth servo (crackle fix).** The ring-fill servo used to skip or hold one sample when the two USB clocks drifted; that made a click about every 9 s on bright material (the 24 Dec 2026 logs show about 2.5 ppm clock difference). Each correction now spreads the one-frame slip across a block by linear resampling, so there is no one-sample step.
-- **USB monitor off by default.** The USB direct monitor (latency compensated, aligned with the tape) no longer doubles the 1/8" line monitor. Turn it on in the menu if you want it. Its option is now `usbmon` (was `monitor`), so the new default applies on existing units.
-- **LIFT/DROP diagnostic.** The owner reported that LIFT and DROP stopped working. No bridge-side cause was found in code. A stock tape snapshot's clip store holds 512 records and stock clip add fails when it is full (DROP and partial/split LIFT need to add clips); each 8-track take uses up to 8 records. The page footer now shows free records as `CLIPS n` (red under 32) and the log warns when low. This is a hypothesis from the firmware, not yet confirmed on hardware.
+- **Renamed to IOBRIDGE.** The pack is now `iobridge.pack`, the saved map is `user/pf/iobridge/iobridge.bin` (magic `IOBI`), the page header is `IOBRIDGE`, and the log lines start with `iobridge:`. Remove the old `xybridge.pack` from the Field; the old map and old options are not read, so the pack starts with the default map and USB monitor off.
+- **Better USB monitor diagnostics.** The 2 s status line now includes `mon_sel` (the base's monitor selection: `ffffffff` off, or `right<<8 | left` zero-based) and `mon_blocks` (output blocks that carried a nonzero monitor pair). The pack logs `USB monitor pair 1+2 is set in the base` when the base accepts a pair, and the join line shows the saved map count, monitor pair and latency.
+- **Field logs from 28 December 2026:** the Field was still loading the older base and `xybridge` packs (the log shows the old `xybridge.pack` size and checksum), so the 28 Dec build was not tested by those runs. Copy `base.pack` and `iobridge.pack` to the Field's `user/pk` folder and reboot; the boot log must show the `iobridge.pack` loader line and `iobridge: joined the bridge`. Copy the files in disk mode or with the Field off, then reboot; do not replace pack files over MTP while the Field is running (the 24 Dec logs show a crash right after `base.pack` was replaced that way).
+- **1/8" direct input monitoring.** While `iobridge` holds the bridge, the base turns on the Field's line input (1/8" jack) with direct input monitoring on. Plug any physical output into the 1/8" input to hear it directly with no added latency. The jack input is **not recorded**: the base gives the stock record step zero input on every path while the monitor is held, so only the USB channels chosen in the menu are tracked.
+- **Smooth servo (crackle fix).** The ring-fill servo used to skip or hold one sample when the two USB clocks drifted; each correction now spreads the one-frame slip across a block by linear resampling, so there is no one-sample step or click.
+- **USB monitor off by default.** The USB direct monitor (latency compensated, aligned with the tape) is selected by the `usbmon` option (`off` by default, or `1+2`, `3+4`, `5+6`, `7+8`). It does not double the 1/8" line monitor unless selected.
+- **LIFT/DROP diagnostic.** No bridge-side cause was found in code for the owner's LIFT/DROP report. A stock tape snapshot's clip store holds 512 records and stock clip add fails when it is full; each 8-track take uses up to 8 records. The page footer shows free records as `CLIPS n` (red under 32) and the log warns when low. This is a hypothesis from the firmware, not confirmed on hardware.
 
 ## Try it on a Field
 
 1. Back up your tapes. Use OS 1.7.3+0 (not 1.7.6).
 2. Copy these files to the Field's pack folder:
    - `packs/base.pack` (replaces `base.pack`)
-   - `packs/xybridge.pack`
+   - `packs/iobridge.pack`
    - `packs/8 tracks.pack` (v27, needed for tracks 5–8)
-3. Remove `s3test.pack` or any other bridge pack. Only one bridge pack can hold the bridge at a time.
+3. Remove `s3test.pack`, the old `xybridge.pack`, or any other bridge pack. Only one bridge pack can hold the bridge at a time. Reboot the Field after copying.
 4. Connect the USB audio device through a powered hub or OTG adapter, as host.
-5. `shift + COM` (settings) → `PACKS` → highlight `xybridge` → press the ochre knob.
+5. `shift + COM` (settings) → `PACKS` → highlight `iobridge` → press the ochre knob.
 
 | Control | Action |
 | --- | --- |
@@ -34,26 +37,37 @@ This project sends the audio of an OP-XY — or any class-compliant USB host aud
 | Grey knob | Latency: low (192 frames, about 4.4 ms) or safe (512 frames, about 11.6 ms) |
 | T1 | Close the page (settings returns) |
 
-The default map is track 1 = USB mono 1 … track 8 = USB mono 8. The footer shows `USB MON`, latency, armed tracks, take count, `LINE MON ON`, and `CLIPS n` free clip records. Plug a source into the 1/8" input to monitor it directly; set the Field input gain to suit it. The line monitor stays on while `xybridge` is installed and active — remove the pack to record from the Field's own inputs again. Changes on the Field input screen are overridden at the next frame while the pack is active.
+The default map is track 1 = USB mono 1 … track 8 = USB mono 8. The footer shows `USB MON`, latency, armed tracks, take count, `LINE MON ON`, and `CLIPS n` free clip records. Plug a source into the 1/8" input to monitor it directly; set the Field input gain to suit it. The line monitor stays on while `iobridge` is installed and active — remove the pack to record from the Field's own inputs again. Changes on the Field input screen are overridden at the next frame while the pack is active.
 
-See [`bridge/xybridge/README.md`](bridge/xybridge/README.md) for the full test plan, and [`open-field-xybridge` issues](https://github.com/thethanx/open-field-xybridge/issues) to report results (include the log lines `xybridge:` and `bridge:`, the `CLIPS` value, and whether LIFT/DROP worked).
+**To check USB monitoring:** select `USB MON 1+2` and play a signal on USB channels 1 and 2. The log should show `iobridge: USB monitor pair 1+2 is set in the base` and `bridge: 'iobridge' direct monitor USB channels 1 and 2 (same block as the tape record; latency compensated, ring target 192 frames)`, and the 2 s status line should show `mon_sel=100` and a rising `mon_blocks` (about 689 a second). If the log shows `xybridge` instead, the Field still runs the old pack.
+
+See [`bridge/iobridge/README.md`](bridge/iobridge/README.md) for the full test plan, and [`open-field-iobridge` issues](https://github.com/thethanx/open-field-iobridge/issues) to report results (include the log lines `iobridge:` and `bridge:`, the `CLIPS` value, and whether LIFT/DROP worked).
+
+## Larger interfaces and outputs
+
+The Field's USB host driver already opens both directions: the logs for the OP-XY show `usbh rec open with 8 channels, 32 bits, 44100Hz` and `usbh playback open with 2 channels, 32 bits, 44100Hz`. The bridge uses the record stream (channels 1 to 8). It does not use the playback stream (Field to device) yet, and the stock path that sends Field audio to a computer in USB-device mode returns early in host mode, so Field audio is not sent to a console or interface outputs today.
+
+- **More inputs:** inputs 1 to 8 work now. The base decodes up to 32 channels but uses the first 8 because the tape has 8 tracks. An interface with more inputs would need a channel-offset or submix option (a small change once testable); the stock driver's behavior with 12- or 16-input interfaces and UAC2 clock selectors is not tested. 96 kHz is not handled; the driver is built for 44.1/48 kHz. Use a powered hub or a self-powered interface.
+- **Using the outputs:** the playback stream and its 2-channel open exist, but no base API writes it. A realistic first addition is a base hook that feeds the stock host playback buffer with a stereo mix of the Field's master output, so an interface or console can record or amplify the Field over USB. Separate channels to multiple outputs depend on the device's OUT channel count and more firmware work; that is untested and not available today. A no-firmware alternative is the Field's 1/8" output into a console or sound card line input.
+
+These are assessments from the firmware code and logs, not tested on hardware. See section 8 of [`BRIDGE.md`](BRIDGE.md).
 
 ## Status: what was checked, and what was not
 
 Checked here (28 December 2026):
 
-- `make -C bridge test`: host core tests pass, including the new smooth-servo seam tests.
+- `make -C bridge test`: host core tests pass, including the smooth-servo seam tests.
 - `base.pack` builds for OS 1.7.3+0 with release 0.56, no `___` library calls, base pack check passes; table and publish form checks pass.
-- `xybridge.pack` builds with `usbmon` default off, `op1f_bridge_input_monitor` and `op1f_bridge_clip_free` as optional weak imports.
+- `iobridge.pack` builds with `usbmon` default off, `op1f_bridge_input_monitor`, `op1f_bridge_clip_free` and `op1f_bridge_monitor_channels` as optional weak imports.
 - Both patches apply cleanly to the upstream commits listed below.
 
-**Not checked on hardware in this build:** the 1/8" line monitor and zero-input recording, the smooth servo and crackle fix, the `usbmon` option rename, the `CLIPS` footer and LIFT/DROP, the menu page and the 28 Dec build as a whole. Earlier hardware runs (22–24 December 2026) showed the bridge recording 8 tracks from the OP-XY through `8 tracks` v27, with takes 5–7 passing at 1:1 and MIDI-sync tempo follow added after that. The recorded tracks were clean; live stock input monitoring was distorted.
+**Not checked on hardware in this build:** the renamed pack and menu page, USB monitor diagnostics and monitor output, the 1/8" line monitor and zero-input recording, the smooth servo and crackle fix, the `CLIPS` footer and LIFT/DROP, and the 28 Dec build as a whole. The Field logs of 28 December 2026 show the older packs were loaded, so those runs did not test this code. Earlier hardware runs (22–24 December 2026) showed the bridge recording 8 tracks from the OP-XY through `8 tracks` v27, with takes 5–7 passing at 1:1 and MIDI-sync tempo follow added after that. The recorded tracks were clean; live stock input monitoring was distorted.
 
 ## Repository layout
 
-- `packs/` — built packs to install (`base.pack`, `xybridge.pack`, `8 tracks.pack` v27) and their hashes. See [`packs/README.md`](packs/README.md).
-- `bridge/` — host-tested core (`bridge.cpp/.hpp`, `Makefile`, `tests.cpp`, `probe.*`), the control pack source (`bridge/xybridge/`), test packs (`bridge/s3test/`, `bridge/h1levels/`, `bridge/h1probe/`), and design notes (`bridge/README.md`, `bridge/PATCH_MAP.md`).
-- `BRIDGE.md` — the bridge design and hardware check list.
+- `packs/` — built packs to install (`base.pack`, `iobridge.pack`, `8 tracks.pack` v27) and their hashes. See [`packs/README.md`](packs/README.md).
+- `bridge/` — host-tested core (`bridge.cpp/.hpp`, `Makefile`, `tests.cpp`, `probe.*`), the control pack source (`bridge/iobridge/`), test packs (`bridge/s3test/`, `bridge/h1levels/`, `bridge/h1probe/`), and design notes (`bridge/README.md`, `bridge/PATCH_MAP.md`).
+- `BRIDGE.md` — the bridge design, hardware check list, and the larger-interface and output assessment.
 - `open-field/base86.patch` — the base 86 changes to apply to [LaP0573/open-field](https://github.com/LaP0573/open-field) at commit `b742eab1e7ba47b4e4e327907cb6f33d653ea8af`. See [`open-field/README.md`](open-field/README.md).
 - `open-field-packs/8tracks-v27.patch` — the one-export change for `8 tracks` v27 on [LaP0573/open-field-packs](https://github.com/LaP0573/open-field-packs) at commit `40ee24794a44fae7fa7d11a73648df768442c08e`. See [`open-field-packs/README.md`](open-field-packs/README.md).
 
@@ -64,21 +78,21 @@ You need the open-field toolchain in `open-xy/` beside your checkouts (see open-
 ```sh
 # 1. open-field with the base 86 bridge
 git clone https://github.com/LaP0573/open-field.git
-git clone https://github.com/thethanx/open-field-xybridge.git
+git clone https://github.com/thethanx/open-field-iobridge.git
 cd open-field && git checkout b742eab1e7ba47b4e4e327907cb6f33d653ea8af
-git apply ../open-field-xybridge/open-field/base86.patch
+git apply ../open-field-iobridge/open-field/base86.patch
 python3 -I tools/pack_build.py build3 --recipe packs/base.json \
   --profile profiles/op1f-1.7.3.json --out /tmp/base.pack
 
-# 2. xybridge (paths in local.env point at open-field and open-xy)
-cd ../open-field-xybridge/bridge/xybridge
+# 2. iobridge (paths in local.env point at open-field and open-xy)
+cd ../open-field-iobridge/bridge/iobridge
 cp local.env.example local.env        # edit the three paths
-./build.sh                            # writes out/xybridge.pack
+./build.sh                            # writes out/iobridge.pack
 
 # 3. 8 tracks v27 (optional, for tracks 5-8)
 git clone https://github.com/LaP0573/open-field-packs.git
 cd open-field-packs && git checkout 40ee24794a44fae7fa7d11a73648df768442c08e
-git apply ../open-field-xybridge/open-field-packs/8tracks-v27.patch
+git apply ../open-field-iobridge/open-field-packs/8tracks-v27.patch
 python3 -I build.py --open-field ../open-field   # see BUILDING.md; output in out/
 ```
 
@@ -87,5 +101,5 @@ Host tests: `make -C bridge test`.
 ## Credits and licenses
 
 - Base and pack framework: [open-field](https://github.com/LaP0573/open-field) and [open-field-packs](https://github.com/LaP0573/open-field-packs), MIT License. The `8 tracks` pack in `packs/` is the open-field-packs v27 build; its license is in `packs/LICENSE-8-tracks.txt`.
-- Bridge, `xybridge` and test packs: written for this project, MIT License (see [`LICENSE`](LICENSE)).
+- Bridge, IOBRIDGE and test packs: written for this project, MIT License (see [`LICENSE`](LICENSE)).
 - This project is not affiliated with teenage engineering. Use it at your own risk; back up your tapes.

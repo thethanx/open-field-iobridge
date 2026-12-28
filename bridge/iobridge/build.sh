@@ -13,25 +13,25 @@ for need in "$OF/tools" "$XY/tooling" "$TC/bfin-elf-g++"; do
   [ -e "$need" ] || { echo "missing: $need" >&2; exit 1; }
 done
 
-mkdir -p "$WORK/open-field/open-xy/local/toolchain" "$WORK/xybridge"
+mkdir -p "$WORK/open-field/open-xy/local/toolchain" "$WORK/iobridge"
 rsync -a --chmod=u+w --delete --exclude build --exclude out --exclude out-set --exclude open-xy --exclude .git "$OF/" "$WORK/open-field/"
 mkdir -p "$WORK/open-field/open-xy/local/toolchain"
 rsync -a --delete --exclude __pycache__ "$XY/tooling/" "$WORK/open-field/open-xy/tooling/"
 ln -sfn "$TC" "$WORK/open-field/open-xy/local/toolchain/bin"
 
-cp "$ROOT/xybridge.cpp" "$ROOT/recipe.json" "$WORK/xybridge/"
+cp "$ROOT/iobridge.cpp" "$ROOT/recipe.json" "$WORK/iobridge/"
 cd "$WORK/open-field"
-python3 -I tools/pack_build.py card --recipe ../xybridge/recipe.json --out ../xybridge/xybridge_card.s
+python3 -I tools/pack_build.py card --recipe ../iobridge/recipe.json --out ../iobridge/iobridge_card.s
 mkdir -p "$ROOT/out"
-rm -f "$ROOT/out/xybridge.pack"
+rm -f "$ROOT/out/iobridge.pack"
 python3 -I tools/pack_build.py build3 \
-  --recipe ../xybridge/recipe.json \
+  --recipe ../iobridge/recipe.json \
   --profile profiles/op1f-1.7.3.json \
-  --out "$ROOT/out/xybridge.pack"
-python3 -I tools/pack_build.py check --pack "$ROOT/out/xybridge.pack" | tee "$WORK/check.txt"
+  --out "$ROOT/out/iobridge.pack"
+python3 -I tools/pack_build.py check --pack "$ROOT/out/iobridge.pack" | tee "$WORK/check.txt"
 if grep '^wants:' "$WORK/check.txt" | grep -q '___'; then
   echo "the pack wants a library routine (a division?): the loader would refuse it" >&2
-  rm -f "$ROOT/out/xybridge.pack"
+  rm -f "$ROOT/out/iobridge.pack"
   exit 1
 fi
-echo "built $ROOT/out/xybridge.pack"
+echo "built $ROOT/out/iobridge.pack"

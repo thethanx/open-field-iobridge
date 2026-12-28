@@ -11,7 +11,7 @@
 Build (see open-field-packs `BUILDING.md`; needs open-field with its toolchain in `open-xy/`):
 
 ```sh
-git apply ../open-field-xybridge/open-field-packs/8tracks-v27.patch
+git apply ../open-field-iobridge/open-field-packs/8tracks-v27.patch
 python3 -I build.py --open-field ../open-field
 ```
 
