@@ -182,9 +182,33 @@ These additions build and pass host tests, but no other USB device, the menu pag
 
 The Field's USB host driver already opens both directions to a connected device. The 28 December 2026 logs for the OP-XY show `usbh rec open with 8 channels, 32 bits, 44100Hz` and `usbh playback open with 2 channels, 32 bits, 44100Hz`, then `update channels 8 2 2367 21`; after unplug it logs `update channels 0 0 0 0`. The record stream goes into the bridge through the H1 hook. The playback stream (Field to device) is filled by the stock host driver from an internal staging buffer; the base has no API to write it. The stock path that sends the Field's audio to a computer when the Field is a USB device (`0x8d4e75c4`) returns at once in host mode (USB mode word `0x8401bd68` is 0), so today the Field sends no Field audio to the device's outputs while it hosts it.
 
-**More inputs.** The bridge decodes packets for up to 32 channels but uses channels 1 to 8, because the tape has 8 tracks (`8 tracks` v27 gives all 8). The stock driver negotiates sample bits, channel count and rate from the device; it handles 16/24/32-bit PCM at 44.1 kHz or 48 kHz (other rates are not handled). A device with more than 8 inputs would work only through inputs 1 to 8 unless a channel-offset or submix option is added. A channel offset is a small base/pack change once a unit with a larger interface can be tested; how stock enumerates 12- or 16-input interfaces (UAC1/UAC2, alternate settings, clock selectors) is not tested. Larger interfaces usually need their own power supply or a powered hub; the Field host port cannot power them. 96 kHz and multi-rate interfaces are outside what stock handles.
+**More inputs.** The bridge decodes packets for up to 32 channels but uses channels 1 to 8, because the tape has 8 tracks (`8 tracks` v27 gives all 8). The bridge decoder handles 16/24/32-bit PCM at 44.1 kHz direct or 48 kHz resampled; other rates are counted as format errors. The stock driver negotiates sample bits, channel count and rate from the device; its behavior with other devices and rates is untested. A device with more than 8 inputs would work only through inputs 1 to 8 unless a channel-offset or submix option is added. A channel offset is a small base/pack change once a unit with a larger interface can be tested; how stock enumerates 12- or 16-input interfaces (UAC1/UAC2, alternate settings, clock selectors) is not tested. Larger interfaces may need their own power supply or a powered hub; whether the Field host port can power them is untested.
 
 **Using the outputs.** The playback path and its 2-channel open prove the plumbing exists, but feeding it needs new base work: a hook in the stock host playback feed that writes a stereo Q1.31 mix into the driver's buffer (with the device's negotiated bits and rate). A first step that is realistic is a stereo send of the Field's master output (or a chosen mix) to an interface or console, so the console or sound card can record or amplify the Field. More than two outputs, or separate tape tracks on separate outputs, depends on the device offering more OUT channels and on how the stock driver opens and fills them; that is untested, needs more firmware work, and is not available from a pack today. The simple no-firmware alternative for a console or external sound card is the Field's 1/8" output into a line input. These are assessments from the code and logs, not tested on hardware.
+
+## 9. Field logs of 28 December 2026
+
+The Field logs in `Logs latest` (`log_2026-12-28_17.35.00_0.txt` to `..._18.04.33_0.txt`) show that the Field ran the older packs, not the 28 December build:
+
+- Boot line: `user/pk/base.pack 'base' version 85` with `783296 bytes read ... checksum 47e21a82`; the published base pack has check CRC `0x0e600307` and is 807,277 bytes.
+- Boot line: `user/pk/xybridge.pack 'xybridge' version 1` with `13644 bytes read ... checksum 966579b5`; the new `iobridge.pack` (15,392 bytes) reads as `15296 bytes read ... checksum 05c2275b`.
+- Every `xybridge: usb=...` status line shows `mon_calls=0`, including the 17:52 run with `fills=19859 takes=7`, so the old base never called the pack monitor callback.
+
+USB removal and reinsertion in the 17:58 run: `usb device removed` at 235.8 s and `usb device inserted` at 238.0 s, removed again at 241.3 s; each removal logs `update channels 0 0 0 0`, and the next insert logs `usbh rec open with 8 channels, 32 bits, 44100Hz`. No exception lines appear in that log; it ends abruptly at 306.7 s while the mixer saved its parameters.
+
+The next boot (`log_2026-12-28_18.03.28_0.txt`) crashed 15.94 s after boot:
+
+```
+bitmapfont[193]: exception caught iid: 0x00130026, arg: 0x00000000
+bitmapfont[193]: exc reason: ADI_EXC_DATA_CPLB_MISS
+bitmapfont[193]: DCPLB_FAULT_ADDR: 0xfffffffc.
+callstack[59]: RETX: 0x8c0aa1ca
+callstack[62]: 0x11a08fbe
+```
+
+The fault address is in a stock graphics/text function at `0x8c0aa194`, called from `0x8c0a96b8` (stock OS 1.7.3+0 disassembly); neither frame is in the base or pack ranges (packs load at `0x85000000`). The last bridge status line at 15.74 s was normal, the OP-XY was enumerated at 7.7 s and stayed connected, no key input is logged, and there is no MIDI clock or bridge tempo line in any of the 28 December logs. The same exception class (`ADI_EXC_DATA_CPLB_MISS`, `RETX: 0x8c0972c0`) appears twice in the 24 December logs, about 0.1 s after the computer replaced `/packs/base.pack` over MTP while the Field was running.
+
+Conclusion: the recorded exception is in stock firmware code. A bridge or pack cause is not proven; the aborted 17:58 run has no exception trace. Copy packs in disk mode or with the Field off, then reboot; do not replace pack files over MTP while the Field runs. If the crash repeats on the new packs, keep the log and the exact steps.
 
 ## Sources
 

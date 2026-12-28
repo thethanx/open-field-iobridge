@@ -10,7 +10,7 @@ Copy these to the Field's pack folder, replacing older copies. Back up your tape
 
 - Remove `s3test.pack`, the old `xybridge.pack`, or any other bridge pack when `iobridge.pack` is installed. Only one bridge pack can hold the bridge. If the page shows `BRIDGE BUSY: REMOVE s3test.pack`, remove the other pack and reboot.
 - `iobridge.pack` replaced `xybridge.pack`. The old map (`user/pf/xybridge/xybridge.bin`) and old options are not read; the pack starts with the default map (track 1..8 = mono USB 1..8) and USB monitor off.
-- Check the boot log: it must show the `iobridge.pack` loader line and `iobridge: joined the bridge; ... USB monitor ...`. If it shows `xybridge`, the Field still has the old pack.
+- Check the boot log: it must show the `iobridge.pack` loader line (`15296 bytes read ... checksum 05c2275b`) and `iobridge: joined the bridge`. If it shows `xybridge` or `13644 bytes read ... checksum 966579b5`, the Field still has the old pack. The base line must show check CRC `0e600307` (`base.pack` file 807,277 bytes); the old base showed `47e21a82` (783,296 bytes read).
 - `base.pack` replaces the unit's existing `base.pack`. A copy named `base-bridge.pack` is the same file for units that keep the stock base as `base.pack`.
 - `8 tracks.pack` is the unmodified open-field-packs v27 build. Build it yourself from the patch in `../open-field-packs/` if you prefer. Its license is in `LICENSE-8-tracks.txt` (MIT, open-field contributors).
 - Packs contain compiled pack code only, no stock firmware bytes.
