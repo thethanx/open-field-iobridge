@@ -1,0 +1,25 @@
+{
+  "about": "H1 bridge level test pack (bridge/PATCH_MAP.md stage 2): joins the base's bridge audio place and logs the peak of each of the eight USB host audio channels every 250 ms. No firmware changes; needs base.pack with op1f_bridge_1.",
+  "name": "h1levels",
+  "version": 1,
+  "interface": 1,
+  "build": "build_h1levels",
+  "sources": [
+    "../h1levels/h1levels.cpp",
+    "../h1levels/h1levels_card.s"
+  ],
+  "works_with": [],
+  "serves": [],
+  "exports": [],
+  "pictures": [],
+  "card": {
+    "level": 1,
+    "frame": "h1levels_frame",
+    "pick": null,
+    "pictures": false
+  },
+  "marks": [],
+  "named": true,
+  "sum": true,
+  "path": null
+}

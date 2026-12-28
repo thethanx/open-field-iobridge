@@ -1,0 +1,28 @@
+{
+  "about": "H1 hardware probe pack (PATCH_MAP.md section 3.2.1): logs the stock input block words every 250 ms and, through one call-patch trampoline at a candidate USB host receive site, counts calls and logs the candidate buffer pointer, length, third argument, return address and first 16 words. Audio thread only records into a fixed ring; the frame function formats and logs. Not a feature; a probe for finding H1.",
+  "name": "h1probe",
+  "version": 1,
+  "interface": 1,
+  "build": "h1probe",
+  "sources": [
+    "../h1probe/h1probe.cpp",
+    "../h1probe/probe.cpp",
+    "../h1probe/h1probe_pack.s",
+    "../h1probe/h1probe_table.s",
+    "../h1probe/h1probe_card.s"
+  ],
+  "works_with": [],
+  "serves": [],
+  "exports": [],
+  "pictures": [],
+  "card": {
+    "level": 1,
+    "frame": "h1probe_frame",
+    "pick": null,
+    "pictures": false
+  },
+  "marks": [],
+  "named": true,
+  "sum": true,
+  "path": null
+}

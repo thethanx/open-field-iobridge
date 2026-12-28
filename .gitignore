@@ -1,0 +1,8 @@
+.build/
+out/
+out-set/
+local.env
+tests
+probe_tests
+*.o
+.DS_Store

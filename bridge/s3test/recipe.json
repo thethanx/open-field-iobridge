@@ -1,0 +1,26 @@
+{
+  "about": "Bridge record test pack (bridge/PATCH_MAP.md stages 3 and 4): joins the bridge audio and record places, arms tracks 1 to 4, or 1 to 8 with 8 tracks v27, stages all 8 USB channels, writes each armed channel mono to its track during a take, and logs flags, base counters, cycle probes, per-channel peaks, per-take peaks and a self-checking REPORT verdict per take. Version 6: each frame the pack calls the base's op1f_bridge_tempo_follow so the Field tape tempo follows the OP-XY clock tempo while midi sync drives the tape (tape at 1:1); the probe line adds bpm, sets and spd. Version 5: the pack stays in normal arm after each report so every take records; Shift+Help steps the test ring (normal, split-test, off) when the pack receives the key, and in off mode a stock take is checked and reported. Version 4: a level 4 card whose late paint draws a red clip bar at the live written range of every written track but the selected one while a bridge take runs (base tape view and live take words). No firmware changes; needs base 86 with the bridge counters, which follows any forward tape speed (midi sync) by resampling each block to the tape advance.",
+  "name": "s3test",
+  "version": 6,
+  "interface": 1,
+  "build": "build_s3test",
+  "sources": [
+    "../s3test/s3test.cpp",
+    "../s3test/s3test_card.s"
+  ],
+  "works_with": [],
+  "serves": [],
+  "exports": [],
+  "pictures": [],
+  "card": {
+    "level": 4,
+    "frame": "s3test_frame",
+    "pick": null,
+    "pictures": false,
+    "input": "s3test_input"
+  },
+  "marks": [],
+  "named": true,
+  "sum": true,
+  "path": null
+}

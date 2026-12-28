@@ -1,0 +1,49 @@
+diff --git a/8 tracks/build_r4c_8_tracks_card.s b/8 tracks/build_r4c_8_tracks_card.s
+index 4f65d3a..cbce389 100644
+--- a/8 tracks/build_r4c_8_tracks_card.s	
++++ b/8 tracks/build_r4c_8_tracks_card.s	
+@@ -22,7 +22,7 @@ op1f_card_8_tracks_level:
+ .global op1f_card_8_tracks
+ .type op1f_card_8_tracks, STT_OBJECT
+ op1f_card_8_tracks:
+-    .long 0x44524143, 64, 7, 26
++    .long 0x44524143, 64, 7, 27
+     .ascii "8 tracks"
+     .fill 8, 1, 0
+     .long eight_tracks_frame
+diff --git a/8 tracks/build_r4c_8_tracks_pictures.s b/8 tracks/build_r4c_8_tracks_pictures.s
+index dbaf450..29dc4d7 100644
+--- a/8 tracks/build_r4c_8_tracks_pictures.s	
++++ b/8 tracks/build_r4c_8_tracks_pictures.s	
+@@ -9,7 +9,7 @@
+ .global op1f_art_8_tracks
+ .type op1f_art_8_tracks, STT_OBJECT
+ op1f_art_8_tracks:
+-    .long 0x31545241, 8, 24132, 26
++    .long 0x31545241, 8, 24132, 27
+     .ascii "8 tracks"
+     .fill 8, 1, 0
+ .global op1f_art_8_tracks_path
+diff --git a/8 tracks/recipe.json b/8 tracks/recipe.json
+index a6a9bbd..9237e29 100644
+--- a/8 tracks/recipe.json	
++++ b/8 tracks/recipe.json	
+@@ -1,7 +1,7 @@
+ {
+   "about": "Tape tracks 5 to 8: recording, playback, mixing, editing, undo, the disk mode's track files, the screens for eight tracks, a held track key's solo over all eight; and tapes whose files the original firmware still reads. Needs the base (base.pack) and nothing else; works together with the sidechain when that pack is there.",
+   "name": "8 tracks",
+-  "version": 26,
++  "version": 27,
+   "interface": 2,
+   "build": "build_r83_8_tracks",
+   "sources": [
+@@ -72,7 +72,8 @@
+     "op1f_ext_stage_cycles",
+     "op1f_ext_stage_most",
+     "op1f_ext_stage_off",
+-    "op1f_undo_join"
++    "op1f_undo_join",
++    "op1f_cache_tracks"
+   ],
+   "pictures": [
+     {

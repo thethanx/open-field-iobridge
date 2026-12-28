@@ -1,0 +1,41 @@
+{
+  "schema": 2,
+  "id": "op1f-1.7.3-h1probe",
+  "device": "OP-1 Field",
+  "firmware_version": "1.7.3+0",
+  "cpu": "bf703",
+  "about": [
+    "H1 probe pack (PATCH_MAP.md section 3.2.1). One candidate call site, form call, no trampoline room: the loader writes a call to op1f_h1probe_entry, which records the arguments and calls the stock function at the address in h1probe_os.inc.",
+    "Candidate site 0x8d4e4a00: the call of the smxUSBH audio class driver's USB host receive handler (0x11a0276c) in its event-1 path. R0 is the host context, R1 the received PCM packet buffer, R2 and R3 its byte length.",
+    "Measured on the owner's stock OS 1.7.3+0 os.ldr (SHA-256 d134eb1ac7ad88e8370d988329cd5d7419f016005b1d269034f9cf7166fad0ec): the 8 bytes at 0x8d4e4a00 have CRC-32 0x96b01073 and end on an 8-byte instruction boundary. No byte of the firmware is in this file."
+  ],
+  "stock_sha256": "d134eb1ac7ad88e8370d988329cd5d7419f016005b1d269034f9cf7166fad0ec",
+  "stock_bytes": 2079016,
+  "module_base": "0x8d2e4234",
+  "reserved_bytes": 2097152,
+  "patches": [
+    {
+      "address": "0x8d4e4a00",
+      "length": 8,
+      "sum": "0x96b01073",
+      "group": "h1probe",
+      "name": "Call of the USB host audio receive handler (0x11a0276c) in the smxUSBH audio class driver event-1 path: R0 host context, R1 received buffer pointer, R2 byte length."
+    }
+  ],
+  "image": [],
+  "tables": [
+    {
+      "file": "../h1probe/h1probe_table.s",
+      "part": "h1probe",
+      "symbol": "op1f_boot_table",
+      "entries": [
+        {
+          "address": "0x8d4e4a00",
+          "form": "call",
+          "target": "op1f_h1probe_entry",
+          "does": "Calls ours in place of the stock receive handler call: records R0, R1, R2 and RETS into the probe ring, then calls the stock handler at 0x11a0276c with the same arguments."
+        }
+      ]
+    }
+  ]
+}

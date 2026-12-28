@@ -1,0 +1,62 @@
+{
+  "about": "USB bridge control pack: joins the base 86 bridge audio and record places, maps each of the 8 Field tape tracks to OFF, MONO 1..8, STEREO 1+2/3+4/5+6/7+8 or MIDI from a settings menu page (settings PACKS > xybridge), turns on 1/8 in direct input monitoring (line source, never recorded), and adds optional latency-compensated USB direct monitoring of one stereo pair (off by default). Up to 8 mono channels, 4 stereo pairs or any mix fit in the 8 tracks. Supports any class-compliant USB host audio device the Field opens up to 8 channels and 16/24/32-bit at 44.1/48 kHz (resampled). The menu edits track assignments saved in xybridge.bin and two base options for USB monitor pair and latency target (192 frames low, 512 safe). A master_out stage mixes the USB monitor pair into the output; no firmware changes. Needs base 86 with the bridge sink/record API (optional weak names; page reports an older base).",
+  "name": "xybridge",
+  "version": 1,
+  "interface": 1,
+  "build": "build_xybridge",
+  "sources": [
+    "../xybridge/xybridge.cpp",
+    "../xybridge/xybridge_card.s"
+  ],
+  "works_with": [],
+  "serves": [],
+  "exports": [],
+  "pictures": [],
+  "card": {
+    "level": 6,
+    "frame": "xybridge_frame",
+    "pick": null,
+    "pictures": false,
+    "input": "xybridge_input",
+    "folders": [
+      {
+        "shown": false
+      }
+    ],
+    "asks": [
+      {
+        "kind": "stage",
+        "name": "monitor",
+        "point": "master_out",
+        "cycles": 8000,
+        "listens": false,
+        "memory": null,
+        "process": "xybridge_monitor"
+      },
+      {
+        "kind": "options",
+        "name": "bridge",
+        "changed": null,
+        "open": "xybridge_open",
+        "options": [
+          {
+            "name": "usbmon",
+            "choices": ["off", "1+2", "3+4", "5+6", "7+8"],
+            "first": 0,
+            "category": "packs"
+          },
+          {
+            "name": "latency",
+            "choices": ["low", "safe"],
+            "first": 0,
+            "category": "packs"
+          }
+        ]
+      }
+    ]
+  },
+  "marks": [],
+  "named": true,
+  "sum": true,
+  "path": null
+}
