@@ -1,5 +1,5 @@
 {
-  "about": "USB bridge control pack: joins the base 86 bridge audio and record places, maps each of the 8 Field tape tracks to OFF, MONO 1..8, STEREO 1+2/3+4/5+6/7+8 or MIDI from a settings menu page (settings PACKS > iobridge), turns on 1/8 in direct input monitoring (line source, never recorded), and adds optional latency-compensated USB direct monitoring of one stereo pair (off by default). Up to 8 mono channels, 4 stereo pairs or any mix fit in the 8 tracks. Supports any class-compliant USB host audio device the Field opens up to 8 channels and 16/24/32-bit at 44.1/48 kHz (resampled). The menu edits track assignments saved in iobridge.bin and two base options for USB monitor pair and latency target (192 frames low, 512 safe). A master_out stage mixes the USB monitor pair into the output; no firmware changes. Needs base 86 with the bridge sink/record API (optional weak names; page reports an older base).",
+  "about": "USB bridge control pack: joins the base 86 bridge audio and record places, maps each of the 8 Field tape tracks to OFF, MONO 1..8, STEREO 1+2/3+4/5+6/7+8 or MIDI from a settings menu page (settings PACKS > iobridge), turns on 1/8 in direct input monitoring (line source, never recorded), and adds latency-compensated USB direct monitoring of one stereo pair (USB 1+2 on by default; off, 1+2, 3+4, 5+6, 7+8 on the page). Up to 8 mono channels, 4 stereo pairs or any mix fit in the 8 tracks. Supports any class-compliant USB host audio device the Field opens up to 8 channels and 16/24/32-bit at 44.1/48 kHz (resampled). The menu edits track assignments saved in iobridge.bin and two base options for USB monitor pair and latency target (192 frames low, 512 safe). A master_out stage mixes the USB monitor pair into the output; no firmware changes. Needs base 86 with the bridge sink/record API (optional weak names; page reports an older base). MIDI sync settings are manual: the Field sends clock (beat match, clock/other out) and each other device receives it (clock/other in); see the README for the exact settings and loopback checks.",
   "name": "iobridge",
   "version": 1,
   "interface": 1,
@@ -42,7 +42,7 @@
           {
             "name": "usbmon",
             "choices": ["off", "1+2", "3+4", "5+6", "7+8"],
-            "first": 0,
+            "first": 1,
             "category": "packs"
           },
           {

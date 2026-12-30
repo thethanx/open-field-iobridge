@@ -1,455 +1,6 @@
-diff --git a/module/build_r6d_base_table.s b/module/build_r6d_base_table.s
-index 730b3b9..6988ab6 100644
---- a/module/build_r6d_base_table.s
-+++ b/module/build_r6d_base_table.s
-@@ -118,6 +118,9 @@ op1f_boot_table:
-     .long 0x00000012, 0x8fc22e44, op1f_map_swap, 0x819b1972, 0    /* A call to ours, which reads the temporary file back and renames it over the good map only when it holds the map in memory, whole; else it removes the temporary, keeps the good map and says so in the log. */
-     .long 0x00080014, 0x8c0d79cc, op1f_map_new, 0x38d9668c, op1f_map_new_room    /* A jump to ours, which runs the firmware's function (through a trampoline) unless under 2 MiB are free on the disk and another tape is there: then nothing is begun and the screen says DISK FULL. */
-     .long 0x00080014, 0x8c0d838c, op1f_map_copy, 0x7a196008, op1f_map_copy_room    /* A jump to ours, which runs the firmware's function (through a trampoline) unless under 2 MiB are free on the disk: then nothing is begun and the screen says DISK FULL. */
-+    .long 0x00000012, 0x8d4e4a00, op1f_bridge_usb_entry, 0x96b01073, 0    /* A call to our entry, which pushes the 8 interleaved 32-bit channels of the received packet (R1, R2 bytes) into the bridge's ring, then calls the stock receive handler at 0x11a0276c with the same arguments (the bridge sink, base 86). */
-+    .long 0x00080013, 0x11a07aa4, op1f_bridge_record_entry, 0x769fc4ae, op1f_bridge_record_room    /* A jump to ours, which runs the stock record step with a zero input block while a bridge pack is armed (stock keeps the recording state and slot bookkeeping) and writes the armed tracks 1 to 4, or 1 to 8 when 8 tracks v27 is there, from the pack's fill into the recording slots; otherwise it runs the stock record step as before (the bridge record join, base 86). */
-+    .long 0x00080014, 0x8f00add0, op1f_bridge_clip_entry, 0x6a91dcf5, op1f_bridge_clip_room    /* A jump to ours, which runs the stock record-stop clip helper for the selected track, then adds a clip with the written frame range, clip-edge marks and fades for every other track the bridge wrote in the last take (the bridge record-stop clip wrapper, base 86). */
- .size op1f_boot_table, .-op1f_boot_table
- .global op1f_boot_table_end
- .type op1f_boot_table_end, STT_OBJECT
-diff --git a/module/build_r6e_card.h b/module/build_r6e_card.h
-index 5435a1a..a4624fc 100644
---- a/module/build_r6e_card.h
-+++ b/module/build_r6e_card.h
-@@ -4013,4 +4013,277 @@ extern "C" int op1f_tape_undo_part(const Op1fCard* card, const Op1fTapeUndoPart*
- // own file is the pack's. A pack that also runs on an older base takes the name as an optional (weak) one.
- extern "C" void op1f_tape_unsaved(const Op1fCard* card, int place, int unsaved) OP1F_NAMED("op1f_tape_unsaved");
- 
-+// Base 86: the bridge sink, audio place and record place (module/build_b86_bridge.cpp; bridge/PATCH_MAP.md stages 2
-+// and 3). Up to here every word is the earlier bases' (the unsaved tape map last); this part only adds behind it. No
-+// new level or kind of ask.
-+//
-+// The bridge receives the channels of a USB host audio device (up to 8 channels: the OP-XY as USB device, or another
-+// class-compliant USB audio interface) and hands them, block by block, to the one pack that holds the bridge, and writes
-+// armed tracks into the tape's recording slots during a take. The base owns the H1 site: the call of the USB host audio
-+// receive handler in the smxUSBH audio class driver's event-1 path. The stock host driver negotiates the device format
-+// and stores the record stream state (OS 1.7.3+0): sample bits 0x8401df38 (16, 24 or 32), channel count 0x8401df3c
-+// (1 to 12) and sample rate 0x8401df48 (44100 or 48000). The push decodes the raw packet for those words: 1 to 32
-+// channels are read (channels 1..8 used, extra channels skipped, missing channels zero), 16/24/32-bit samples become
-+// Q1.31 (24-bit is read as packed 3-byte samples or, per UAC2 PCM, left-justified in a 4-byte subframe; the packet
-+// length and 1 ms frame count pick the subframe size), 44.1 kHz passes straight
-+// into the 8-channel ring, and 48 kHz is linearly resampled to 44.1 kHz with a Q16
-+// phase. Other formats are skipped and counted in op1f_bridge_fmt_errors. The base pushes each packet into its ring
-+// (16 blocks of 64 frames, 32 KiB) and drains one block per 64-frame audio block with a drift servo. The base also owns
-+// the R1 site: the entry of the stock L1 record function (0x11a07aa4 on OS 1.7.3+0), called once per audio block from
-+// the tape block driver with two 64-word input buffers. A pack that holds the bridge shows the levels or records them
-+// (mono channel or stereo pair per tape track); only one pack may hold it.
-+//
-+//   1. A pack joins once for the audio place and once for the record place, from its frame function:
-+//      op1f_bridge_audio_join(card, join) and op1f_bridge_record_join(card, join). Each answers 1 when the card holds
-+//      that part of the bridge (joined now, or already); 0 when card, join or the callback is 0, join->bytes is under
-+//      12, or another card holds the bridge. One claimant: both joins of the bridge belong to one pack, in either
-+//      order. A pack that joins only the audio place does not record.
-+//   2. `block` runs on the audio thread, once per 64-frame audio block while a USB host audio stream is open. The
-+//      stream is open while packets arrive; after 8 audio blocks (about 12 ms) with no packet the base clears its
-+//       ring and calls nothing until packets come again. On stream open or restart the base sets OP1F_BRIDGE_RESTART
-+//      and waits until the ring holds the servo target (192 frames, 3 blocks, about 4.4 ms at 44.1 kHz by default;
-+//      op1f_bridge_set_target selects 192 to 512 frames) before it drains the first block.
-+//      channels[c] points at 64 mono Q1.31 words of USB channel c + 1 (c from 0 to 7); it is valid only during the
-+//      call. `seq` counts the block callback calls from 1. `flags` holds the OP1F_BRIDGE_* bits of this block.
-+//      With no stream open but the arm mask not 0, the base calls `block` every block with zero channels and
-+//      OP1F_BRIDGE_UNDERRUN (and counts the underrun), so the pack stages silence. With no arm and no stream, the
-+//      base calls neither `block` nor `fill`. If join->bytes is 16 or more and join->monitor is not 0, the base also
-+//      calls `monitor(left, right, frames, flags)` once every audio block (with zeros when the stream is not open,
-+//      priming or the monitor is off): left and right point at 64 Q1.31 words of the two USB channels chosen by
-+//      op1f_bridge_monitor from the same drained block that is written to tape (latency compensated: the monitor
-+//      has the ring target's delay and matches the tape timeline; silence in underrun blocks). The monitor callback
-+//      runs on the audio thread under the same rules as `block`. A pack can add its level-6 stage at master_out to
-+//      mix those two words into the unit's output. The stock input monitoring path is not changed.
-+//   3. In `block` the audio thread's rules hold: no line logged, no float, no division but by powers of two, no
-+//      allocation, no call of the base or the firmware, no wait. Keep it to a few hundred cycles. Read the pack's
-+//      own words as single words where another thread writes them.
-+//   4. `fill` runs on the audio thread, inside the R1 record entry, only while a bridge take is active and the
-+//      tape gate is open (before the stock record step on a latch or active-take block). `armed` is the arm mask
-+//      latched at take start. left[t] and right[t] point at 64 Q1.31 words of a staging buffer (bit 0 = track 1)
-+//      for every supported track: tracks 1 to 4 always, tracks 5 to 8 only when the 8 tracks pack v27 offers
-+//      op1f_cache_tracks == 8 (left[4..7] and right[4..7] are 0 otherwise). Return a bit per track written. The block
-+//      covers a count of tape frames (5); the base resamples each returned track's 64 staged frames into that count
-+//      with linear interpolation (whole input frames at count 64, normal speed), writes them into the recording
-+//      slots, ORs them into the slot's dirty tracks, and marks the crossfade range at 0x8fc2337c with the returned
-+//      mask (limited to the supported tracks, 0x0f or 0xff). The base finds the current slot in the slot table at
-+//      0x848ced60 and writes the old-chunk part of the block, with its dirty bits and mark, before the stock step,
-+//      so stock's write_pending at a chunk boundary is set after that data; after the stock step it writes the
-+//      new-chunk part with its dirty bits and mark. A slot with valid == 0 is skipped. The stock
-+//      record step still runs with a zero input block while a bridge stream is open or a bridge take runs, so stock
-+//      keeps the recording byte, slot choice, range and write-back state, and adds silence to the selected track: an
-+//      unset bit means the bridge writes nothing to that track (MIDI and OFF tracks stay untouched). With arm mask
-+//      not 0, no bridge stream open and no take latched, the record place calls the stock step with the real input
-+//      buffers, so normal Field recording still works alongside a bridge pack (set all tracks OFF to do that while
-+//      a device stream is open), unless the pack holds line input direct monitoring (7d): then every path gives the
-+//      stock step a zero input block, so the 1/8" input is never recorded.
-+//   5. The take gate. The base latches the arm mask at take start only when the stock tape is recording forward
-+//      (transport 0x11905a04 == 1, the stock early-exit byte 0x84c680d4 == 0, and the speed word 0x11905a0c after the
-+//      stock sign rule, negated when both direction bytes 0x11905a2c and 0x11905a2d are set, is above 0), the block
-+//      advances 1 to 256 tape frames, ring fill is in target - 64 to target + 64 frames (128 to 256 frames at the
-+//      default 192), and the last block callback did not underrun. The speed may be any forward speed the tape uses (0.25x to 2x: 16 to 128 tape frames a block) and
-+//      the place 0x11905a18 may stand between frames: midi sync
-+//      moves the tape speed to follow the clock, and after a stop the tape plays between frames. The block's first
-+//      frame is (place - 0x800) >> 6 floored at 0, as stock; its count is that frame less the start frame of the
-+//      block before, stored as a place (64ths) in 0x11905a30 by the stock block driver before this block, and the
-+//      stock record step stores the current one at its end (stock counts the same way in 0x8f01fe98; when the loop
-+//      is on and the place went round the loop, the loop length is added). The base resamples the block's 64
-+//      staged frames over its count tape frames with linear interpolation of the high 16 bits of the two input
-+//      frames around the position (low 16 bits from the frame before; exact copy at count 64). The arm mask from
-+//      op1f_bridge_arm must not be 0. The recording byte 0x848ce538 is not 0 on active-take blocks and after the
-+//      stock step of the latch block; on the first block of a recording it is still 0 when the stock step starts,
-+//      and the stock step sets it in that block. The base tests the gate and latches before the stock step on every
-+//      block, and writes the old-chunk part of a block that crosses a chunk boundary, with its dirty bits and mark,
-+//      into its slot before that step when the slot is usable (a slot with valid == 0 is skipped). At the latch
-+//      block fill is in target - 64 to target + 64 frames (192 after priming = 3 blocks, about 4.35 ms at the
-+//      default target; 512 when op1f_bridge_set_target asks for the safe target); the start offset is that fill
-+//      plus the fixed USB packet-path delay. When the gate fails during a take (the tape stops recording
-+//      forward, or the block does not advance 1 to 256 frames, for example a reverse block or a place jump), the
-+//      base makes no `fill` call and writes nothing for that block, sets OP1F_BRIDGE_GATED, and keeps the take
-+//      active until rec stop or arm release; it writes no zeros and no stale audio. On a stop block the stock
-+//      record step runs with zero input to finish its bookkeeping and the take ends without GATED. When no stream
-+//      is open but a take is active and the tape gate is open, `fill` receives zeros from the staged block on
-+//      underrun and records silence. Loop behavior during record is not tested on hardware yet. R2 clips for the
-+//      written tracks are added at record stop (6a).
-+//   6. op1f_bridge_arm(card, mask) sets the arm mask (bit 0 = track 1, bits 0 to 7 kept). The base writes tracks 1
-+//      to 4 always, and tracks 5 to 8 only when the 8 tracks pack (v27) offers op1f_cache_tracks == 8; otherwise the
-+//      mask is limited to 0x0f. It answers 1 for the card that holds the bridge, else 0. 0 releases the arm and stops a
-+//      running take at its next block; stock recording behavior returns at that block.
-+//   6a. At record stop the stock clip helper (0x8f00add0 on OS 1.7.3+0) runs through the base's R2 wrapper: stock
-+//      adds the selected track's clip, then the base adds a clip for every other track written in the last take, with
-+//      the frames that track was written, its clip-edge marks and, when stock fades the edges, its fades. Counters
-+//      tell what happened: op1f_bridge_tracks (4 or 8), op1f_bridge_takes, op1f_bridge_split_takes (takes latched on a
-+//      block that crosses a 16,384-frame chunk boundary), op1f_bridge_gated, op1f_bridge_clips (clips added by the
-+//      base), op1f_bridge_clip_misses (clip add failed or no clips store), op1f_bridge_clip_mask (tracks the base added
-+//      a clip for at the last record stop), op1f_bridge_clip_start / op1f_bridge_clip_end (the frame range of the last
-+//      clip it added), op1f_bridge_skips (a written block found no usable slot), op1f_bridge_track_blocks[8] (written
-+//      blocks per track), op1f_bridge_last_mask, and the last take's frame range op1f_bridge_last_start to
-+//      op1f_bridge_last_end (0 when no track was written).
-+//   6b. op1f_bridge_latch_split(card, on) is a test switch: while on != 0 a take latches only on a block that
-+//      crosses a 16,384-frame chunk boundary (first frame mod 16384 plus the block's count over 16384), so the
-+//      split-latch path runs without timing it by hand. It does not change what is written; the take starts later
-+//      while it waits for that block (a tape at normal speed whose block starts are all multiples of 64 frames has
-+//      no such block, count 64, so the switch then waits). Answers 1, else 0.
-+//   6c. While a bridge take is active, the base mutes the tape playback of the armed tracks through the 8 tracks
-+//      pack's op1f_track_gain_join (weak; joined from the record join when 8 tracks offers it and accepts). This
-+//      changes only what is heard (and the album, which records what is heard), never the tape data, and it does not
-+//      change the input monitoring. op1f_bridge_playback_mute is 1 when the join succeeded, 0 otherwise (no 8 tracks,
-+//      or its list is full).
-+//   6d. The live words describe the running take for a pack that paints the written range on the tape screen:
-+//      op1f_bridge_take_active is 1 from the take latch to the take end; op1f_bridge_live_mask is the set of tracks
-+//      written so far; op1f_bridge_live_start[t] and op1f_bridge_live_stop[t] are the first frame and the frame after
-+//      the last frame written so far (bit 0 = track 1). They are written on the audio thread under the interrupt mask,
-+//      block by block. The stop clip wrapper reads and clears live_mask and the ranges when it runs, while
-+//      take_active stays 1 until the stop block finishes in the record place; a release or an end clears take_active
-+//      at once. Read the words only while op1f_bridge_take_active is not 0.
-+//   6e. op1f_bridge_clip_free() answers the free clip records in the stock clips store (512 at a fresh tape, 0 when
-+//      every record is in use), or -1 when there is no store. For a pack page or log: the stock clip add 0x8d4ee574
-+//      answers -1 when the store is full, and then DROP and a partial or split LIFT cannot add clips. Display thread
-+//      read of one word; the count can change under a tape load or undo, so a pack shows it as a diagnostic only.
-+//   7. op1f_bridge_end(card) ends the card's hold on the bridge, both joins; the stock behavior returns and a
-+//      running take ends. At the next audio block the base clears the ring and the stream state. Line input direct
-+//      monitoring, if held, goes off and the saved input words go back. Any thread other than the audio thread and
-+//      the push may call it.
-+//   7a. op1f_bridge_set_target(card, frames) sets the servo target in frames (192 to 512; less is held to 192, more to
-+//      512; default 192 = 3 blocks, about 4.35 ms). The ring band stays ±64 frames around it (128 to 256 at 192). A
-+//      target of 192 rides over a 3 ms USB stall without underrun in the host simulation; 512 is the safe choice for a
-+//      noisy bus. A correction spreads its one-frame slip across the block by linear resampling (65 to 64 frames for
-+//      a drop, 63 to 64 for a duplicate), so it has no one-sample step (click). A change clears and re-primes the ring
-+//      at the new target at the next audio block when no take runs
-+//      (it waits for the end of a running take), so no drop or duplicate sweep is recorded. Answers 1 for the card
-+//      that holds the bridge, else 0 and logs. The base logs each change.
-+//   7b. op1f_bridge_monitor(card, left, right) selects the two USB channels (0 to 7) for the direct monitor callback:
-+//      left and right are 0-based channel indices (1+2 is 0, 1). A channel index 8 or more turns monitoring off. The
-+//      base calls join->monitor every audio block with the pair taken from the same drained block written to tape (so
-+//      it is latency compensated and matches the tape timeline; the ring target is its latency, about 4.35 ms at
-+//      192), duplicated left when the device has one channel or the right index is past the device's channels, and
-+//      zeros when there is no stream, while priming, or off. Answers 1 for the card that holds the bridge, else 0.
-+//   7c. The stream words let a pack show the device format: op1f_bridge_usb_channels, op1f_bridge_usb_bits and
-+//      op1f_bridge_usb_rate (last packet's stock record format words; 0 before the first packet and after the
-+//      stream closes, the ring resets or the pack leaves),
-+//      op1f_bridge_usb_resampled (1 while a 48 kHz stream is resampled), op1f_bridge_fmt_errors (packets skipped for an
-+//      unsupported format), op1f_bridge_fill (ring fill after the last audio place read), op1f_bridge_target (current
-+//      target, 0 before a pack sets one) and op1f_bridge_monitor_channels (left | right << 8, 0xffffffff off). All are
-+//      single words written by their thread.
-+//   7d. op1f_bridge_input_monitor(card, on) turns the Field's 1/8" input direct monitoring on (on not 0) or off. On
-+//      the first on it saves the stock input route word 0x11902e44, source word 0x11902e48 and line-selected flag
-+//      byte 0x8490cc90, then sets the line source (source 1) with direct input monitoring on (route 0) and the flag
-+//      set, the same words the stock input page sets for line monitoring; the stock audio path then adds the jack
-+//      input to the output with no latency. It does not call stock UI refresh: the input screen icon may show the old
-+//      source until that screen is opened, but the audio path uses these words. While on, the record place gives the
-+//      stock record step a zero input block on every path (arm 0, no stream, no take, or a bridge take): the 1/8"
-+//      input is monitored only and never tracked; only the pack's map picks recorded USB channels. Off, or
-+//      op1f_bridge_end, restores the saved words. Calling on again while held re-applies the line words and keeps the
-+//      saved words: a pack can call it every frame so a stock input change is overridden at the next frame. Answers 1
-+//      for the card that holds the bridge, else 0 and logs. The base logs the on and off changes.
-+//   8. op1f_bridge_tempo_follow(card) follows the OP-XY clock tempo with the Field tape tempo; call it once a frame
-+//      on the display thread. While the stock sync mode word 0x8490c8f4 is 2 or 4 (external MIDI clock), the external
-+//      clock drives the tape speed (0x84c6221c not 0) and the tape is not winding (transport word 0x11905a04 not 3),
-+//      it samples a speed ratio each frame and reads the tape tempo word 0x8490c8fc (float BPM). While the tape is
-+//      stopped (transport 0), it takes the stock clock ratio word 0x11905a5c (Q27, 0x08000000 = 1:1) when that word
-+//      is in 0.0625x to 6x and the stock freshness check 0x8f01fac0 reports the ratio timestamp 0x11905a64 recent; the
-+//      stock clock handler updates this ratio from the incoming clock and the tape tempo while clock messages arrive
-+//      (also while the tape is stopped), so the tape tempo settles before the tape moves and a ratio left over from an
-+//      earlier clock or tempo is not used. While the tape plays or records, and while stopped when the ratio is not
-+//      fresh or not in range, it takes the speed word 0x11905a0c (Q27) when that word is in range. The OP-XY tempo is the tape tempo times the ratio. Every 8 frames it takes the mean
-+//      ratio; when the same nearest tenth of a BPM (40.0 to 220.0) holds for two windows in a row (about 0.27 s at
-+//      about 60 frames a second) and differs from the tape tempo, it sets the tape tempo with the stock tempo routine
-+//      0x8fc9f07c(tempo bits, 0), which writes 0x8490c8fc and applies it (40 to 220 BPM), and calls the tape model
-+//      notify 0x8fca1ed2 so the screens and the tape's JSON follow. The stock clock follower then reaches 1:1 tape
-+//      speed and the bridge writes the 64 input frames as they are. No effect in other sync modes (0 free, 1 beat
-+//      match), while no external clock drives the tape, or while the tape winds. Answers 1 when the card holds the
-+//      bridge, 0 otherwise. The counters op1f_bridge_tempo_sets (tempo changes made), op1f_bridge_bpm10 (last stable
-+//      OP-XY BPM in tenths, 0 before the first) and op1f_bridge_speed (last ratio sample, Q27: stock clock ratio while
-+//      stopped, tape speed while moving) are written on the display thread.
-+//   9. A pack that uses the bridge takes these names as optional (weak) ones on its own declarations, so it still
-+//      runs on an older base; the mark op1f_bridge_1 is not 0 on base 86 on.
-+//
-+// The counters op1f_bridge_blocks, op1f_bridge_overruns, op1f_bridge_underruns, op1f_bridge_drops and
-+// op1f_bridge_dups are written on the audio thread and read as single words. op1f_bridge_blocks counts block
-+// callback calls, including the zero-channel blocks of an absent stream while armed. The cycle probes
-+// op1f_bridge_audio_cycles / op1f_bridge_audio_peak (audio place wrapper), op1f_bridge_record_cycles /
-+// op1f_bridge_record_peak (record place wrapper, with the pack fill, stock step and base writes),
-+// op1f_bridge_stock_cycles / op1f_bridge_stock_peak (stock record step call) and op1f_bridge_fill_cycles /
-+// op1f_bridge_fill_peak (pack fill call) hold the last block's cycle count and the most in one block; they are 0
-+// on a base built for the PC. The core counter in these probes wraps about every 10.7 s, and one block is far
-+// shorter, so a difference is valid.
-+extern "C" const char op1f_bridge_1 OP1F_NAMED("op1f_bridge_1");
-+
-+enum {
-+    OP1F_BRIDGE_OVERRUN = 1,    /* the ring was full and dropped its oldest 64-frame block */
-+    OP1F_BRIDGE_RESTART = 2,    /* stream opened or restarted; the ring was cleared and primed again */
-+    OP1F_BRIDGE_UNDERRUN = 4,   /* the block got under 64 frames; the missing frames are zero */
-+    OP1F_BRIDGE_DROP = 8,       /* the servo dropped one oldest frame this block */
-+    OP1F_BRIDGE_DUP = 16,       /* the servo held the last frame for one extra sample this block */
-+    OP1F_BRIDGE_GATED = 32      /* the take gate failed during a take (not recording forward, or the block advanced outside 1 to 256 frames): no fill, no write for that block */
-+};
-+
-+typedef struct Op1fBridgeAudio {
-+    unsigned bytes;             /* size of this record, at least 12; 16 or more with monitor */
-+    unsigned flags;             /* 0 */
-+    void (*block)(unsigned seq, const int* const channels[8], unsigned flags);
-+    void (*monitor)(const int* left, const int* right, unsigned frames, unsigned flags);
-+                                /* optional (bytes >= 16): 64-frame stereo monitor pair, zeros when off */
-+} Op1fBridgeAudio;
-+
-+typedef struct Op1fBridgeRecord {
-+    unsigned bytes;             /* size of this record, at least 12 */
-+    unsigned flags;             /* 0 */
-+    unsigned (*fill)(unsigned armed, int* const left[8], int* const right[8]);
-+} Op1fBridgeRecord;
-+
-+extern "C" int op1f_bridge_audio_join(const Op1fCard* card, const Op1fBridgeAudio* join) OP1F_NAMED("op1f_bridge_audio_join");
-+extern "C" int op1f_bridge_record_join(const Op1fCard* card, const Op1fBridgeRecord* join) OP1F_NAMED("op1f_bridge_record_join");
-+extern "C" int op1f_bridge_arm(const Op1fCard* card, unsigned mask) OP1F_NAMED("op1f_bridge_arm");
-+extern "C" void op1f_bridge_end(const Op1fCard* card) OP1F_NAMED("op1f_bridge_end");
-+extern "C" int op1f_bridge_latch_split(const Op1fCard* card, unsigned on) OP1F_NAMED("op1f_bridge_latch_split");
-+extern "C" int op1f_bridge_set_target(const Op1fCard* card, unsigned frames) OP1F_NAMED("op1f_bridge_set_target");
-+extern "C" int op1f_bridge_monitor(const Op1fCard* card, unsigned left, unsigned right) OP1F_NAMED("op1f_bridge_monitor");
-+extern "C" int op1f_bridge_input_monitor(const Op1fCard* card, unsigned on) OP1F_NAMED("op1f_bridge_input_monitor");
-+extern "C" int op1f_bridge_clip_free(void) OP1F_NAMED("op1f_bridge_clip_free");
-+
-+extern "C" volatile unsigned op1f_bridge_blocks OP1F_NAMED("op1f_bridge_blocks");
-+extern "C" volatile unsigned op1f_bridge_overruns OP1F_NAMED("op1f_bridge_overruns");
-+extern "C" volatile unsigned op1f_bridge_underruns OP1F_NAMED("op1f_bridge_underruns");
-+extern "C" volatile unsigned op1f_bridge_drops OP1F_NAMED("op1f_bridge_drops");
-+extern "C" volatile unsigned op1f_bridge_dups OP1F_NAMED("op1f_bridge_dups");
-+extern "C" volatile unsigned op1f_bridge_tracks OP1F_NAMED("op1f_bridge_tracks");
-+extern "C" volatile unsigned op1f_bridge_takes OP1F_NAMED("op1f_bridge_takes");
-+extern "C" volatile unsigned op1f_bridge_split_takes OP1F_NAMED("op1f_bridge_split_takes");
-+extern "C" volatile unsigned op1f_bridge_gated OP1F_NAMED("op1f_bridge_gated");
-+extern "C" volatile unsigned op1f_bridge_clips OP1F_NAMED("op1f_bridge_clips");
-+extern "C" volatile unsigned op1f_bridge_clip_misses OP1F_NAMED("op1f_bridge_clip_misses");
-+extern "C" volatile unsigned op1f_bridge_clip_mask OP1F_NAMED("op1f_bridge_clip_mask");
-+extern "C" volatile unsigned op1f_bridge_clip_start OP1F_NAMED("op1f_bridge_clip_start");
-+extern "C" volatile unsigned op1f_bridge_clip_end OP1F_NAMED("op1f_bridge_clip_end");
-+extern "C" volatile unsigned op1f_bridge_skips OP1F_NAMED("op1f_bridge_skips");
-+extern "C" volatile unsigned op1f_bridge_track_blocks[8] OP1F_NAMED("op1f_bridge_track_blocks");
-+extern "C" volatile unsigned op1f_bridge_last_mask OP1F_NAMED("op1f_bridge_last_mask");
-+extern "C" volatile unsigned op1f_bridge_last_start OP1F_NAMED("op1f_bridge_last_start");
-+extern "C" volatile unsigned op1f_bridge_last_end OP1F_NAMED("op1f_bridge_last_end");
-+extern "C" volatile unsigned op1f_bridge_audio_cycles OP1F_NAMED("op1f_bridge_audio_cycles");
-+extern "C" volatile unsigned op1f_bridge_audio_peak OP1F_NAMED("op1f_bridge_audio_peak");
-+extern "C" volatile unsigned op1f_bridge_record_cycles OP1F_NAMED("op1f_bridge_record_cycles");
-+extern "C" volatile unsigned op1f_bridge_record_peak OP1F_NAMED("op1f_bridge_record_peak");
-+extern "C" volatile unsigned op1f_bridge_stock_cycles OP1F_NAMED("op1f_bridge_stock_cycles");
-+extern "C" volatile unsigned op1f_bridge_stock_peak OP1F_NAMED("op1f_bridge_stock_peak");
-+extern "C" volatile unsigned op1f_bridge_fill_cycles OP1F_NAMED("op1f_bridge_fill_cycles");
-+extern "C" volatile unsigned op1f_bridge_fill_peak OP1F_NAMED("op1f_bridge_fill_peak");
-+extern "C" volatile unsigned op1f_bridge_playback_mute OP1F_NAMED("op1f_bridge_playback_mute");
-+extern "C" volatile unsigned op1f_bridge_take_active OP1F_NAMED("op1f_bridge_take_active");
-+extern "C" volatile unsigned op1f_bridge_live_mask OP1F_NAMED("op1f_bridge_live_mask");
-+extern "C" volatile int op1f_bridge_live_start[8] OP1F_NAMED("op1f_bridge_live_start");
-+extern "C" volatile int op1f_bridge_live_stop[8] OP1F_NAMED("op1f_bridge_live_stop");
-+extern "C" int op1f_bridge_tempo_follow(const Op1fCard* card) OP1F_NAMED("op1f_bridge_tempo_follow");
-+extern "C" volatile unsigned op1f_bridge_tempo_sets OP1F_NAMED("op1f_bridge_tempo_sets");
-+extern "C" volatile unsigned op1f_bridge_bpm10 OP1F_NAMED("op1f_bridge_bpm10");
-+extern "C" volatile unsigned op1f_bridge_speed OP1F_NAMED("op1f_bridge_speed");
-+extern "C" volatile unsigned op1f_bridge_usb_channels OP1F_NAMED("op1f_bridge_usb_channels");
-+extern "C" volatile unsigned op1f_bridge_usb_bits OP1F_NAMED("op1f_bridge_usb_bits");
-+extern "C" volatile unsigned op1f_bridge_usb_rate OP1F_NAMED("op1f_bridge_usb_rate");
-+extern "C" volatile unsigned op1f_bridge_usb_resampled OP1F_NAMED("op1f_bridge_usb_resampled");
-+extern "C" volatile unsigned op1f_bridge_fmt_errors OP1F_NAMED("op1f_bridge_fmt_errors");
-+extern "C" volatile unsigned op1f_bridge_fill OP1F_NAMED("op1f_bridge_fill");
-+extern "C" volatile unsigned op1f_bridge_target OP1F_NAMED("op1f_bridge_target");
-+extern "C" volatile unsigned op1f_bridge_monitor_channels OP1F_NAMED("op1f_bridge_monitor_channels");
-+
- #endif
-diff --git a/module/m2_measure.s b/module/m2_measure.s
-index 55e92c1..7c5f7c7 100644
---- a/module/m2_measure.s
-+++ b/module/m2_measure.s
-@@ -52,6 +52,10 @@ op1f_audio_handler:
-     R4 = R0;
-     R5 = R1;
-     R6 = R2;
-+    CALL op1f_bridge_audio_place;        /* base 86: bridge block place, before the stock handler */
-+    R0 = R4;
-+    R1 = R5;
-+    R2 = R6;
-     R7 = CYCLES;
-     P2.H = STOCK_AUDIO_HANDLER;
-     P2.L = STOCK_AUDIO_HANDLER;
-diff --git a/packs/base.json b/packs/base.json
-index 42a46ed..2ad15f6 100644
---- a/packs/base.json
-+++ b/packs/base.json
-@@ -88,6 +88,9 @@
-     "module/build_r22_device_cplb.cpp",
-     "module/build_r22_device_cplb.s",
-     "module/build_r6d_base_release.s",
-+    "module/build_b86_bridge_core.cpp",
-+    "module/build_b86_bridge.cpp",
-+    "module/build_b86_bridge.s",
-     "module/build_r6d_base_table.s"
-   ],
-   "works_with": [],
-@@ -282,7 +285,61 @@
-     "op1f_input_engines_1",
-     "op1f_rack_off",
-     "op1f_rack_again",
--    "op1f_rack_back_1"
-+    "op1f_rack_back_1",
-+    "op1f_bridge_1",
-+    "op1f_bridge_audio_join",
-+    "op1f_bridge_arm",
-+    "op1f_bridge_record_join",
-+    "op1f_bridge_end",
-+    "op1f_bridge_blocks",
-+    "op1f_bridge_overruns",
-+    "op1f_bridge_underruns",
-+    "op1f_bridge_drops",
-+    "op1f_bridge_dups",
-+    "op1f_bridge_tracks",
-+    "op1f_bridge_takes",
-+    "op1f_bridge_split_takes",
-+    "op1f_bridge_gated",
-+    "op1f_bridge_clips",
-+    "op1f_bridge_clip_misses",
-+    "op1f_bridge_clip_mask",
-+    "op1f_bridge_clip_start",
-+    "op1f_bridge_clip_end",
-+    "op1f_bridge_skips",
-+    "op1f_bridge_track_blocks",
-+    "op1f_bridge_last_mask",
-+    "op1f_bridge_last_start",
-+    "op1f_bridge_last_end",
-+    "op1f_bridge_latch_split",
-+    "op1f_bridge_audio_cycles",
-+    "op1f_bridge_audio_peak",
-+    "op1f_bridge_record_cycles",
-+    "op1f_bridge_record_peak",
-+    "op1f_bridge_stock_cycles",
-+    "op1f_bridge_stock_peak",
-+    "op1f_bridge_fill_cycles",
-+    "op1f_bridge_fill_peak",
-+    "op1f_bridge_playback_mute",
-+    "op1f_bridge_take_active",
-+    "op1f_bridge_live_mask",
-+    "op1f_bridge_live_start",
-+    "op1f_bridge_live_stop",
-+    "op1f_bridge_tempo_follow",
-+    "op1f_bridge_tempo_sets",
-+    "op1f_bridge_bpm10",
-+    "op1f_bridge_speed",
-+    "op1f_bridge_set_target",
-+    "op1f_bridge_monitor",
-+    "op1f_bridge_usb_channels",
-+    "op1f_bridge_usb_bits",
-+    "op1f_bridge_usb_rate",
-+    "op1f_bridge_usb_resampled",
-+    "op1f_bridge_fmt_errors",
-+    "op1f_bridge_fill",
-+    "op1f_bridge_target",
-+    "op1f_bridge_monitor_channels",
-+    "op1f_bridge_input_monitor",
-+    "op1f_bridge_clip_free"
-   ],
-   "pictures": [
-     {
-diff --git a/profiles/op1f-1.7.3.json b/profiles/op1f-1.7.3.json
-index 04d8842..d6e58b5 100644
---- a/profiles/op1f-1.7.3.json
-+++ b/profiles/op1f-1.7.3.json
-@@ -811,6 +811,27 @@
-    "sum": "0x7a196008",
-    "group": "base",
-    "name": "The entry of the tape list's copy of a tape."
-+  },
-+  {
-+   "address": "0x8d4e4a00",
-+   "length": 8,
-+   "sum": "0x96b01073",
-+   "group": "base",
-+   "name": "The call of the USB host audio receive handler (0x11a0276c) in the smxUSBH audio class driver's event-1 path: R0 host context, R1 received buffer pointer, R2 byte length (the bridge's H1 site, base 86)."
-+  },
-+  {
-+   "address": "0x11a07aa4",
-+   "length": 8,
-+   "sum": "0x769fc4ae",
-+   "group": "base",
-+   "name": "The entry of the L1 record function, called once per audio block from the tape block driver (the bridge's R1 site, base 86)."
-+  },
-+  {
-+   "address": "0x8f00add0",
-+   "length": 8,
-+   "sum": "0x6a91dcf5",
-+   "group": "base",
-+   "name": "The entry of the record-stop helper that adds the selected track's clip (the bridge's R2 site, base 86)."
-   }
-  ],
-  "image": [
-@@ -1595,6 +1616,28 @@
-      "room": "op1f_map_copy_room",
-      "copies": 8,
-      "does": "A jump to ours, which runs the firmware's function (through a trampoline) unless under 2 MiB are free on the disk: then nothing is begun and the screen says DISK FULL."
-+    },
-+    {
-+     "address": "0x8d4e4a00",
-+     "form": "call",
-+     "target": "op1f_bridge_usb_entry",
-+     "does": "A call to our entry, which pushes the 8 interleaved 32-bit channels of the received packet (R1, R2 bytes) into the bridge's ring, then calls the stock receive handler at 0x11a0276c with the same arguments (the bridge sink, base 86)."
-+    },
-+    {
-+     "address": "0x11a07aa4",
-+     "form": "jump",
-+     "target": "op1f_bridge_record_entry",
-+     "room": "op1f_bridge_record_room",
-+     "copies": 8,
-+     "does": "A jump to ours, which runs the stock record step with a zero input block while a bridge pack is armed (stock keeps the recording state and slot bookkeeping) and writes the armed tracks 1 to 4, or 1 to 8 when 8 tracks v27 is there, from the pack's fill into the recording slots; otherwise it runs the stock record step as before (the bridge record join, base 86)."
-+    },
-+    {
-+     "address": "0x8f00add0",
-+     "form": "jump",
-+     "target": "op1f_bridge_clip_entry",
-+     "room": "op1f_bridge_clip_room",
-+     "copies": 8,
-+     "does": "A jump to ours, which runs the stock record-stop clip helper for the selected track, then adds a clip with the written frame range, clip-edge marks and fades for every other track the bridge wrote in the last take (the bridge record-stop clip wrapper, base 86)."
-     }
-    ]
-   }
 diff --git a/module/build_b86_bridge.cpp b/module/build_b86_bridge.cpp
 new file mode 100644
-index 0000000..9c8fcb5
+index 0000000..3af97e9
 --- /dev/null
 +++ b/module/build_b86_bridge.cpp
 @@ -0,0 +1,1429 @@
@@ -1056,7 +607,7 @@ index 0000000..9c8fcb5
 +#define W_LOOP_OUT (*(volatile i32*)0x84c62224u)              // frame after the loop's last
 +#define W_BLOCK_PLACE (*(volatile i32*)0x11905a30u)           // block start place (64ths), previous block before the stock step
 +#define W_TEMPO_BITS (*(volatile u32*)0x8490c8fcu)             // tape tempo, IEEE-754 float bits (BPM)
-+#define W_SYNC (*(volatile i32*)0x8490c8f4u)                   // clock mode: 2 or 4 external MIDI clock
++#define W_SYNC (*(volatile i32*)0x8490c8f4u)                   // clock mode: 0 free, 1 beat match, 2 midi sync, 3 PO sync, 4 PO sync 1/16
 +#define W_EXT_SPEED (*(volatile u8*)0x84c6221cu)               // not 0 while the external clock drives the tape speed
 +typedef void (*TempoSetFn)(u32 bits, i32 adjust);
 +typedef void (*JsonNotifyFn)(void* model);
@@ -2979,3 +2530,452 @@ index 0000000..57adf60
 +}  // namespace bridge
 +
 +#endif
+diff --git a/module/build_r6d_base_table.s b/module/build_r6d_base_table.s
+index 730b3b9..6988ab6 100644
+--- a/module/build_r6d_base_table.s
++++ b/module/build_r6d_base_table.s
+@@ -118,6 +118,9 @@ op1f_boot_table:
+     .long 0x00000012, 0x8fc22e44, op1f_map_swap, 0x819b1972, 0    /* A call to ours, which reads the temporary file back and renames it over the good map only when it holds the map in memory, whole; else it removes the temporary, keeps the good map and says so in the log. */
+     .long 0x00080014, 0x8c0d79cc, op1f_map_new, 0x38d9668c, op1f_map_new_room    /* A jump to ours, which runs the firmware's function (through a trampoline) unless under 2 MiB are free on the disk and another tape is there: then nothing is begun and the screen says DISK FULL. */
+     .long 0x00080014, 0x8c0d838c, op1f_map_copy, 0x7a196008, op1f_map_copy_room    /* A jump to ours, which runs the firmware's function (through a trampoline) unless under 2 MiB are free on the disk: then nothing is begun and the screen says DISK FULL. */
++    .long 0x00000012, 0x8d4e4a00, op1f_bridge_usb_entry, 0x96b01073, 0    /* A call to our entry, which pushes the 8 interleaved 32-bit channels of the received packet (R1, R2 bytes) into the bridge's ring, then calls the stock receive handler at 0x11a0276c with the same arguments (the bridge sink, base 86). */
++    .long 0x00080013, 0x11a07aa4, op1f_bridge_record_entry, 0x769fc4ae, op1f_bridge_record_room    /* A jump to ours, which runs the stock record step with a zero input block while a bridge pack is armed (stock keeps the recording state and slot bookkeeping) and writes the armed tracks 1 to 4, or 1 to 8 when 8 tracks v27 is there, from the pack's fill into the recording slots; otherwise it runs the stock record step as before (the bridge record join, base 86). */
++    .long 0x00080014, 0x8f00add0, op1f_bridge_clip_entry, 0x6a91dcf5, op1f_bridge_clip_room    /* A jump to ours, which runs the stock record-stop clip helper for the selected track, then adds a clip with the written frame range, clip-edge marks and fades for every other track the bridge wrote in the last take (the bridge record-stop clip wrapper, base 86). */
+ .size op1f_boot_table, .-op1f_boot_table
+ .global op1f_boot_table_end
+ .type op1f_boot_table_end, STT_OBJECT
+diff --git a/module/build_r6e_card.h b/module/build_r6e_card.h
+index 5435a1a..a4624fc 100644
+--- a/module/build_r6e_card.h
++++ b/module/build_r6e_card.h
+@@ -4013,4 +4013,277 @@ extern "C" int op1f_tape_undo_part(const Op1fCard* card, const Op1fTapeUndoPart*
+ // own file is the pack's. A pack that also runs on an older base takes the name as an optional (weak) one.
+ extern "C" void op1f_tape_unsaved(const Op1fCard* card, int place, int unsaved) OP1F_NAMED("op1f_tape_unsaved");
+ 
++// Base 86: the bridge sink, audio place and record place (module/build_b86_bridge.cpp; bridge/PATCH_MAP.md stages 2
++// and 3). Up to here every word is the earlier bases' (the unsaved tape map last); this part only adds behind it. No
++// new level or kind of ask.
++//
++// The bridge receives the channels of a USB host audio device (up to 8 channels: the OP-XY as USB device, or another
++// class-compliant USB audio interface) and hands them, block by block, to the one pack that holds the bridge, and writes
++// armed tracks into the tape's recording slots during a take. The base owns the H1 site: the call of the USB host audio
++// receive handler in the smxUSBH audio class driver's event-1 path. The stock host driver negotiates the device format
++// and stores the record stream state (OS 1.7.3+0): sample bits 0x8401df38 (16, 24 or 32), channel count 0x8401df3c
++// (1 to 12) and sample rate 0x8401df48 (44100 or 48000). The push decodes the raw packet for those words: 1 to 32
++// channels are read (channels 1..8 used, extra channels skipped, missing channels zero), 16/24/32-bit samples become
++// Q1.31 (24-bit is read as packed 3-byte samples or, per UAC2 PCM, left-justified in a 4-byte subframe; the packet
++// length and 1 ms frame count pick the subframe size), 44.1 kHz passes straight
++// into the 8-channel ring, and 48 kHz is linearly resampled to 44.1 kHz with a Q16
++// phase. Other formats are skipped and counted in op1f_bridge_fmt_errors. The base pushes each packet into its ring
++// (16 blocks of 64 frames, 32 KiB) and drains one block per 64-frame audio block with a drift servo. The base also owns
++// the R1 site: the entry of the stock L1 record function (0x11a07aa4 on OS 1.7.3+0), called once per audio block from
++// the tape block driver with two 64-word input buffers. A pack that holds the bridge shows the levels or records them
++// (mono channel or stereo pair per tape track); only one pack may hold it.
++//
++//   1. A pack joins once for the audio place and once for the record place, from its frame function:
++//      op1f_bridge_audio_join(card, join) and op1f_bridge_record_join(card, join). Each answers 1 when the card holds
++//      that part of the bridge (joined now, or already); 0 when card, join or the callback is 0, join->bytes is under
++//      12, or another card holds the bridge. One claimant: both joins of the bridge belong to one pack, in either
++//      order. A pack that joins only the audio place does not record.
++//   2. `block` runs on the audio thread, once per 64-frame audio block while a USB host audio stream is open. The
++//      stream is open while packets arrive; after 8 audio blocks (about 12 ms) with no packet the base clears its
++//       ring and calls nothing until packets come again. On stream open or restart the base sets OP1F_BRIDGE_RESTART
++//      and waits until the ring holds the servo target (192 frames, 3 blocks, about 4.4 ms at 44.1 kHz by default;
++//      op1f_bridge_set_target selects 192 to 512 frames) before it drains the first block.
++//      channels[c] points at 64 mono Q1.31 words of USB channel c + 1 (c from 0 to 7); it is valid only during the
++//      call. `seq` counts the block callback calls from 1. `flags` holds the OP1F_BRIDGE_* bits of this block.
++//      With no stream open but the arm mask not 0, the base calls `block` every block with zero channels and
++//      OP1F_BRIDGE_UNDERRUN (and counts the underrun), so the pack stages silence. With no arm and no stream, the
++//      base calls neither `block` nor `fill`. If join->bytes is 16 or more and join->monitor is not 0, the base also
++//      calls `monitor(left, right, frames, flags)` once every audio block (with zeros when the stream is not open,
++//      priming or the monitor is off): left and right point at 64 Q1.31 words of the two USB channels chosen by
++//      op1f_bridge_monitor from the same drained block that is written to tape (latency compensated: the monitor
++//      has the ring target's delay and matches the tape timeline; silence in underrun blocks). The monitor callback
++//      runs on the audio thread under the same rules as `block`. A pack can add its level-6 stage at master_out to
++//      mix those two words into the unit's output. The stock input monitoring path is not changed.
++//   3. In `block` the audio thread's rules hold: no line logged, no float, no division but by powers of two, no
++//      allocation, no call of the base or the firmware, no wait. Keep it to a few hundred cycles. Read the pack's
++//      own words as single words where another thread writes them.
++//   4. `fill` runs on the audio thread, inside the R1 record entry, only while a bridge take is active and the
++//      tape gate is open (before the stock record step on a latch or active-take block). `armed` is the arm mask
++//      latched at take start. left[t] and right[t] point at 64 Q1.31 words of a staging buffer (bit 0 = track 1)
++//      for every supported track: tracks 1 to 4 always, tracks 5 to 8 only when the 8 tracks pack v27 offers
++//      op1f_cache_tracks == 8 (left[4..7] and right[4..7] are 0 otherwise). Return a bit per track written. The block
++//      covers a count of tape frames (5); the base resamples each returned track's 64 staged frames into that count
++//      with linear interpolation (whole input frames at count 64, normal speed), writes them into the recording
++//      slots, ORs them into the slot's dirty tracks, and marks the crossfade range at 0x8fc2337c with the returned
++//      mask (limited to the supported tracks, 0x0f or 0xff). The base finds the current slot in the slot table at
++//      0x848ced60 and writes the old-chunk part of the block, with its dirty bits and mark, before the stock step,
++//      so stock's write_pending at a chunk boundary is set after that data; after the stock step it writes the
++//      new-chunk part with its dirty bits and mark. A slot with valid == 0 is skipped. The stock
++//      record step still runs with a zero input block while a bridge stream is open or a bridge take runs, so stock
++//      keeps the recording byte, slot choice, range and write-back state, and adds silence to the selected track: an
++//      unset bit means the bridge writes nothing to that track (MIDI and OFF tracks stay untouched). With arm mask
++//      not 0, no bridge stream open and no take latched, the record place calls the stock step with the real input
++//      buffers, so normal Field recording still works alongside a bridge pack (set all tracks OFF to do that while
++//      a device stream is open), unless the pack holds line input direct monitoring (7d): then every path gives the
++//      stock step a zero input block, so the 1/8" input is never recorded.
++//   5. The take gate. The base latches the arm mask at take start only when the stock tape is recording forward
++//      (transport 0x11905a04 == 1, the stock early-exit byte 0x84c680d4 == 0, and the speed word 0x11905a0c after the
++//      stock sign rule, negated when both direction bytes 0x11905a2c and 0x11905a2d are set, is above 0), the block
++//      advances 1 to 256 tape frames, ring fill is in target - 64 to target + 64 frames (128 to 256 frames at the
++//      default 192), and the last block callback did not underrun. The speed may be any forward speed the tape uses (0.25x to 2x: 16 to 128 tape frames a block) and
++//      the place 0x11905a18 may stand between frames: midi sync
++//      moves the tape speed to follow the clock, and after a stop the tape plays between frames. The block's first
++//      frame is (place - 0x800) >> 6 floored at 0, as stock; its count is that frame less the start frame of the
++//      block before, stored as a place (64ths) in 0x11905a30 by the stock block driver before this block, and the
++//      stock record step stores the current one at its end (stock counts the same way in 0x8f01fe98; when the loop
++//      is on and the place went round the loop, the loop length is added). The base resamples the block's 64
++//      staged frames over its count tape frames with linear interpolation of the high 16 bits of the two input
++//      frames around the position (low 16 bits from the frame before; exact copy at count 64). The arm mask from
++//      op1f_bridge_arm must not be 0. The recording byte 0x848ce538 is not 0 on active-take blocks and after the
++//      stock step of the latch block; on the first block of a recording it is still 0 when the stock step starts,
++//      and the stock step sets it in that block. The base tests the gate and latches before the stock step on every
++//      block, and writes the old-chunk part of a block that crosses a chunk boundary, with its dirty bits and mark,
++//      into its slot before that step when the slot is usable (a slot with valid == 0 is skipped). At the latch
++//      block fill is in target - 64 to target + 64 frames (192 after priming = 3 blocks, about 4.35 ms at the
++//      default target; 512 when op1f_bridge_set_target asks for the safe target); the start offset is that fill
++//      plus the fixed USB packet-path delay. When the gate fails during a take (the tape stops recording
++//      forward, or the block does not advance 1 to 256 frames, for example a reverse block or a place jump), the
++//      base makes no `fill` call and writes nothing for that block, sets OP1F_BRIDGE_GATED, and keeps the take
++//      active until rec stop or arm release; it writes no zeros and no stale audio. On a stop block the stock
++//      record step runs with zero input to finish its bookkeeping and the take ends without GATED. When no stream
++//      is open but a take is active and the tape gate is open, `fill` receives zeros from the staged block on
++//      underrun and records silence. Loop behavior during record is not tested on hardware yet. R2 clips for the
++//      written tracks are added at record stop (6a).
++//   6. op1f_bridge_arm(card, mask) sets the arm mask (bit 0 = track 1, bits 0 to 7 kept). The base writes tracks 1
++//      to 4 always, and tracks 5 to 8 only when the 8 tracks pack (v27) offers op1f_cache_tracks == 8; otherwise the
++//      mask is limited to 0x0f. It answers 1 for the card that holds the bridge, else 0. 0 releases the arm and stops a
++//      running take at its next block; stock recording behavior returns at that block.
++//   6a. At record stop the stock clip helper (0x8f00add0 on OS 1.7.3+0) runs through the base's R2 wrapper: stock
++//      adds the selected track's clip, then the base adds a clip for every other track written in the last take, with
++//      the frames that track was written, its clip-edge marks and, when stock fades the edges, its fades. Counters
++//      tell what happened: op1f_bridge_tracks (4 or 8), op1f_bridge_takes, op1f_bridge_split_takes (takes latched on a
++//      block that crosses a 16,384-frame chunk boundary), op1f_bridge_gated, op1f_bridge_clips (clips added by the
++//      base), op1f_bridge_clip_misses (clip add failed or no clips store), op1f_bridge_clip_mask (tracks the base added
++//      a clip for at the last record stop), op1f_bridge_clip_start / op1f_bridge_clip_end (the frame range of the last
++//      clip it added), op1f_bridge_skips (a written block found no usable slot), op1f_bridge_track_blocks[8] (written
++//      blocks per track), op1f_bridge_last_mask, and the last take's frame range op1f_bridge_last_start to
++//      op1f_bridge_last_end (0 when no track was written).
++//   6b. op1f_bridge_latch_split(card, on) is a test switch: while on != 0 a take latches only on a block that
++//      crosses a 16,384-frame chunk boundary (first frame mod 16384 plus the block's count over 16384), so the
++//      split-latch path runs without timing it by hand. It does not change what is written; the take starts later
++//      while it waits for that block (a tape at normal speed whose block starts are all multiples of 64 frames has
++//      no such block, count 64, so the switch then waits). Answers 1, else 0.
++//   6c. While a bridge take is active, the base mutes the tape playback of the armed tracks through the 8 tracks
++//      pack's op1f_track_gain_join (weak; joined from the record join when 8 tracks offers it and accepts). This
++//      changes only what is heard (and the album, which records what is heard), never the tape data, and it does not
++//      change the input monitoring. op1f_bridge_playback_mute is 1 when the join succeeded, 0 otherwise (no 8 tracks,
++//      or its list is full).
++//   6d. The live words describe the running take for a pack that paints the written range on the tape screen:
++//      op1f_bridge_take_active is 1 from the take latch to the take end; op1f_bridge_live_mask is the set of tracks
++//      written so far; op1f_bridge_live_start[t] and op1f_bridge_live_stop[t] are the first frame and the frame after
++//      the last frame written so far (bit 0 = track 1). They are written on the audio thread under the interrupt mask,
++//      block by block. The stop clip wrapper reads and clears live_mask and the ranges when it runs, while
++//      take_active stays 1 until the stop block finishes in the record place; a release or an end clears take_active
++//      at once. Read the words only while op1f_bridge_take_active is not 0.
++//   6e. op1f_bridge_clip_free() answers the free clip records in the stock clips store (512 at a fresh tape, 0 when
++//      every record is in use), or -1 when there is no store. For a pack page or log: the stock clip add 0x8d4ee574
++//      answers -1 when the store is full, and then DROP and a partial or split LIFT cannot add clips. Display thread
++//      read of one word; the count can change under a tape load or undo, so a pack shows it as a diagnostic only.
++//   7. op1f_bridge_end(card) ends the card's hold on the bridge, both joins; the stock behavior returns and a
++//      running take ends. At the next audio block the base clears the ring and the stream state. Line input direct
++//      monitoring, if held, goes off and the saved input words go back. Any thread other than the audio thread and
++//      the push may call it.
++//   7a. op1f_bridge_set_target(card, frames) sets the servo target in frames (192 to 512; less is held to 192, more to
++//      512; default 192 = 3 blocks, about 4.35 ms). The ring band stays ±64 frames around it (128 to 256 at 192). A
++//      target of 192 rides over a 3 ms USB stall without underrun in the host simulation; 512 is the safe choice for a
++//      noisy bus. A correction spreads its one-frame slip across the block by linear resampling (65 to 64 frames for
++//      a drop, 63 to 64 for a duplicate), so it has no one-sample step (click). A change clears and re-primes the ring
++//      at the new target at the next audio block when no take runs
++//      (it waits for the end of a running take), so no drop or duplicate sweep is recorded. Answers 1 for the card
++//      that holds the bridge, else 0 and logs. The base logs each change.
++//   7b. op1f_bridge_monitor(card, left, right) selects the two USB channels (0 to 7) for the direct monitor callback:
++//      left and right are 0-based channel indices (1+2 is 0, 1). A channel index 8 or more turns monitoring off. The
++//      base calls join->monitor every audio block with the pair taken from the same drained block written to tape (so
++//      it is latency compensated and matches the tape timeline; the ring target is its latency, about 4.35 ms at
++//      192), duplicated left when the device has one channel or the right index is past the device's channels, and
++//      zeros when there is no stream, while priming, or off. Answers 1 for the card that holds the bridge, else 0.
++//   7c. The stream words let a pack show the device format: op1f_bridge_usb_channels, op1f_bridge_usb_bits and
++//      op1f_bridge_usb_rate (last packet's stock record format words; 0 before the first packet and after the
++//      stream closes, the ring resets or the pack leaves),
++//      op1f_bridge_usb_resampled (1 while a 48 kHz stream is resampled), op1f_bridge_fmt_errors (packets skipped for an
++//      unsupported format), op1f_bridge_fill (ring fill after the last audio place read), op1f_bridge_target (current
++//      target, 0 before a pack sets one) and op1f_bridge_monitor_channels (left | right << 8, 0xffffffff off). All are
++//      single words written by their thread.
++//   7d. op1f_bridge_input_monitor(card, on) turns the Field's 1/8" input direct monitoring on (on not 0) or off. On
++//      the first on it saves the stock input route word 0x11902e44, source word 0x11902e48 and line-selected flag
++//      byte 0x8490cc90, then sets the line source (source 1) with direct input monitoring on (route 0) and the flag
++//      set, the same words the stock input page sets for line monitoring; the stock audio path then adds the jack
++//      input to the output with no latency. It does not call stock UI refresh: the input screen icon may show the old
++//      source until that screen is opened, but the audio path uses these words. While on, the record place gives the
++//      stock record step a zero input block on every path (arm 0, no stream, no take, or a bridge take): the 1/8"
++//      input is monitored only and never tracked; only the pack's map picks recorded USB channels. Off, or
++//      op1f_bridge_end, restores the saved words. Calling on again while held re-applies the line words and keeps the
++//      saved words: a pack can call it every frame so a stock input change is overridden at the next frame. Answers 1
++//      for the card that holds the bridge, else 0 and logs. The base logs the on and off changes.
++//   8. op1f_bridge_tempo_follow(card) follows the OP-XY clock tempo with the Field tape tempo; call it once a frame
++//      on the display thread. While the stock sync mode word 0x8490c8f4 is 2 or 4 (external MIDI clock), the external
++//      clock drives the tape speed (0x84c6221c not 0) and the tape is not winding (transport word 0x11905a04 not 3),
++//      it samples a speed ratio each frame and reads the tape tempo word 0x8490c8fc (float BPM). While the tape is
++//      stopped (transport 0), it takes the stock clock ratio word 0x11905a5c (Q27, 0x08000000 = 1:1) when that word
++//      is in 0.0625x to 6x and the stock freshness check 0x8f01fac0 reports the ratio timestamp 0x11905a64 recent; the
++//      stock clock handler updates this ratio from the incoming clock and the tape tempo while clock messages arrive
++//      (also while the tape is stopped), so the tape tempo settles before the tape moves and a ratio left over from an
++//      earlier clock or tempo is not used. While the tape plays or records, and while stopped when the ratio is not
++//      fresh or not in range, it takes the speed word 0x11905a0c (Q27) when that word is in range. The OP-XY tempo is the tape tempo times the ratio. Every 8 frames it takes the mean
++//      ratio; when the same nearest tenth of a BPM (40.0 to 220.0) holds for two windows in a row (about 0.27 s at
++//      about 60 frames a second) and differs from the tape tempo, it sets the tape tempo with the stock tempo routine
++//      0x8fc9f07c(tempo bits, 0), which writes 0x8490c8fc and applies it (40 to 220 BPM), and calls the tape model
++//      notify 0x8fca1ed2 so the screens and the tape's JSON follow. The stock clock follower then reaches 1:1 tape
++//      speed and the bridge writes the 64 input frames as they are. No effect in other sync modes (0 free, 1 beat
++//      match), while no external clock drives the tape, or while the tape winds. Answers 1 when the card holds the
++//      bridge, 0 otherwise. The counters op1f_bridge_tempo_sets (tempo changes made), op1f_bridge_bpm10 (last stable
++//      OP-XY BPM in tenths, 0 before the first) and op1f_bridge_speed (last ratio sample, Q27: stock clock ratio while
++//      stopped, tape speed while moving) are written on the display thread.
++//   9. A pack that uses the bridge takes these names as optional (weak) ones on its own declarations, so it still
++//      runs on an older base; the mark op1f_bridge_1 is not 0 on base 86 on.
++//
++// The counters op1f_bridge_blocks, op1f_bridge_overruns, op1f_bridge_underruns, op1f_bridge_drops and
++// op1f_bridge_dups are written on the audio thread and read as single words. op1f_bridge_blocks counts block
++// callback calls, including the zero-channel blocks of an absent stream while armed. The cycle probes
++// op1f_bridge_audio_cycles / op1f_bridge_audio_peak (audio place wrapper), op1f_bridge_record_cycles /
++// op1f_bridge_record_peak (record place wrapper, with the pack fill, stock step and base writes),
++// op1f_bridge_stock_cycles / op1f_bridge_stock_peak (stock record step call) and op1f_bridge_fill_cycles /
++// op1f_bridge_fill_peak (pack fill call) hold the last block's cycle count and the most in one block; they are 0
++// on a base built for the PC. The core counter in these probes wraps about every 10.7 s, and one block is far
++// shorter, so a difference is valid.
++extern "C" const char op1f_bridge_1 OP1F_NAMED("op1f_bridge_1");
++
++enum {
++    OP1F_BRIDGE_OVERRUN = 1,    /* the ring was full and dropped its oldest 64-frame block */
++    OP1F_BRIDGE_RESTART = 2,    /* stream opened or restarted; the ring was cleared and primed again */
++    OP1F_BRIDGE_UNDERRUN = 4,   /* the block got under 64 frames; the missing frames are zero */
++    OP1F_BRIDGE_DROP = 8,       /* the servo dropped one oldest frame this block */
++    OP1F_BRIDGE_DUP = 16,       /* the servo held the last frame for one extra sample this block */
++    OP1F_BRIDGE_GATED = 32      /* the take gate failed during a take (not recording forward, or the block advanced outside 1 to 256 frames): no fill, no write for that block */
++};
++
++typedef struct Op1fBridgeAudio {
++    unsigned bytes;             /* size of this record, at least 12; 16 or more with monitor */
++    unsigned flags;             /* 0 */
++    void (*block)(unsigned seq, const int* const channels[8], unsigned flags);
++    void (*monitor)(const int* left, const int* right, unsigned frames, unsigned flags);
++                                /* optional (bytes >= 16): 64-frame stereo monitor pair, zeros when off */
++} Op1fBridgeAudio;
++
++typedef struct Op1fBridgeRecord {
++    unsigned bytes;             /* size of this record, at least 12 */
++    unsigned flags;             /* 0 */
++    unsigned (*fill)(unsigned armed, int* const left[8], int* const right[8]);
++} Op1fBridgeRecord;
++
++extern "C" int op1f_bridge_audio_join(const Op1fCard* card, const Op1fBridgeAudio* join) OP1F_NAMED("op1f_bridge_audio_join");
++extern "C" int op1f_bridge_record_join(const Op1fCard* card, const Op1fBridgeRecord* join) OP1F_NAMED("op1f_bridge_record_join");
++extern "C" int op1f_bridge_arm(const Op1fCard* card, unsigned mask) OP1F_NAMED("op1f_bridge_arm");
++extern "C" void op1f_bridge_end(const Op1fCard* card) OP1F_NAMED("op1f_bridge_end");
++extern "C" int op1f_bridge_latch_split(const Op1fCard* card, unsigned on) OP1F_NAMED("op1f_bridge_latch_split");
++extern "C" int op1f_bridge_set_target(const Op1fCard* card, unsigned frames) OP1F_NAMED("op1f_bridge_set_target");
++extern "C" int op1f_bridge_monitor(const Op1fCard* card, unsigned left, unsigned right) OP1F_NAMED("op1f_bridge_monitor");
++extern "C" int op1f_bridge_input_monitor(const Op1fCard* card, unsigned on) OP1F_NAMED("op1f_bridge_input_monitor");
++extern "C" int op1f_bridge_clip_free(void) OP1F_NAMED("op1f_bridge_clip_free");
++
++extern "C" volatile unsigned op1f_bridge_blocks OP1F_NAMED("op1f_bridge_blocks");
++extern "C" volatile unsigned op1f_bridge_overruns OP1F_NAMED("op1f_bridge_overruns");
++extern "C" volatile unsigned op1f_bridge_underruns OP1F_NAMED("op1f_bridge_underruns");
++extern "C" volatile unsigned op1f_bridge_drops OP1F_NAMED("op1f_bridge_drops");
++extern "C" volatile unsigned op1f_bridge_dups OP1F_NAMED("op1f_bridge_dups");
++extern "C" volatile unsigned op1f_bridge_tracks OP1F_NAMED("op1f_bridge_tracks");
++extern "C" volatile unsigned op1f_bridge_takes OP1F_NAMED("op1f_bridge_takes");
++extern "C" volatile unsigned op1f_bridge_split_takes OP1F_NAMED("op1f_bridge_split_takes");
++extern "C" volatile unsigned op1f_bridge_gated OP1F_NAMED("op1f_bridge_gated");
++extern "C" volatile unsigned op1f_bridge_clips OP1F_NAMED("op1f_bridge_clips");
++extern "C" volatile unsigned op1f_bridge_clip_misses OP1F_NAMED("op1f_bridge_clip_misses");
++extern "C" volatile unsigned op1f_bridge_clip_mask OP1F_NAMED("op1f_bridge_clip_mask");
++extern "C" volatile unsigned op1f_bridge_clip_start OP1F_NAMED("op1f_bridge_clip_start");
++extern "C" volatile unsigned op1f_bridge_clip_end OP1F_NAMED("op1f_bridge_clip_end");
++extern "C" volatile unsigned op1f_bridge_skips OP1F_NAMED("op1f_bridge_skips");
++extern "C" volatile unsigned op1f_bridge_track_blocks[8] OP1F_NAMED("op1f_bridge_track_blocks");
++extern "C" volatile unsigned op1f_bridge_last_mask OP1F_NAMED("op1f_bridge_last_mask");
++extern "C" volatile unsigned op1f_bridge_last_start OP1F_NAMED("op1f_bridge_last_start");
++extern "C" volatile unsigned op1f_bridge_last_end OP1F_NAMED("op1f_bridge_last_end");
++extern "C" volatile unsigned op1f_bridge_audio_cycles OP1F_NAMED("op1f_bridge_audio_cycles");
++extern "C" volatile unsigned op1f_bridge_audio_peak OP1F_NAMED("op1f_bridge_audio_peak");
++extern "C" volatile unsigned op1f_bridge_record_cycles OP1F_NAMED("op1f_bridge_record_cycles");
++extern "C" volatile unsigned op1f_bridge_record_peak OP1F_NAMED("op1f_bridge_record_peak");
++extern "C" volatile unsigned op1f_bridge_stock_cycles OP1F_NAMED("op1f_bridge_stock_cycles");
++extern "C" volatile unsigned op1f_bridge_stock_peak OP1F_NAMED("op1f_bridge_stock_peak");
++extern "C" volatile unsigned op1f_bridge_fill_cycles OP1F_NAMED("op1f_bridge_fill_cycles");
++extern "C" volatile unsigned op1f_bridge_fill_peak OP1F_NAMED("op1f_bridge_fill_peak");
++extern "C" volatile unsigned op1f_bridge_playback_mute OP1F_NAMED("op1f_bridge_playback_mute");
++extern "C" volatile unsigned op1f_bridge_take_active OP1F_NAMED("op1f_bridge_take_active");
++extern "C" volatile unsigned op1f_bridge_live_mask OP1F_NAMED("op1f_bridge_live_mask");
++extern "C" volatile int op1f_bridge_live_start[8] OP1F_NAMED("op1f_bridge_live_start");
++extern "C" volatile int op1f_bridge_live_stop[8] OP1F_NAMED("op1f_bridge_live_stop");
++extern "C" int op1f_bridge_tempo_follow(const Op1fCard* card) OP1F_NAMED("op1f_bridge_tempo_follow");
++extern "C" volatile unsigned op1f_bridge_tempo_sets OP1F_NAMED("op1f_bridge_tempo_sets");
++extern "C" volatile unsigned op1f_bridge_bpm10 OP1F_NAMED("op1f_bridge_bpm10");
++extern "C" volatile unsigned op1f_bridge_speed OP1F_NAMED("op1f_bridge_speed");
++extern "C" volatile unsigned op1f_bridge_usb_channels OP1F_NAMED("op1f_bridge_usb_channels");
++extern "C" volatile unsigned op1f_bridge_usb_bits OP1F_NAMED("op1f_bridge_usb_bits");
++extern "C" volatile unsigned op1f_bridge_usb_rate OP1F_NAMED("op1f_bridge_usb_rate");
++extern "C" volatile unsigned op1f_bridge_usb_resampled OP1F_NAMED("op1f_bridge_usb_resampled");
++extern "C" volatile unsigned op1f_bridge_fmt_errors OP1F_NAMED("op1f_bridge_fmt_errors");
++extern "C" volatile unsigned op1f_bridge_fill OP1F_NAMED("op1f_bridge_fill");
++extern "C" volatile unsigned op1f_bridge_target OP1F_NAMED("op1f_bridge_target");
++extern "C" volatile unsigned op1f_bridge_monitor_channels OP1F_NAMED("op1f_bridge_monitor_channels");
++
+ #endif
+diff --git a/module/m2_measure.s b/module/m2_measure.s
+index 55e92c1..7c5f7c7 100644
+--- a/module/m2_measure.s
++++ b/module/m2_measure.s
+@@ -52,6 +52,10 @@ op1f_audio_handler:
+     R4 = R0;
+     R5 = R1;
+     R6 = R2;
++    CALL op1f_bridge_audio_place;        /* base 86: bridge block place, before the stock handler */
++    R0 = R4;
++    R1 = R5;
++    R2 = R6;
+     R7 = CYCLES;
+     P2.H = STOCK_AUDIO_HANDLER;
+     P2.L = STOCK_AUDIO_HANDLER;
+diff --git a/packs/base.json b/packs/base.json
+index 42a46ed..2ad15f6 100644
+--- a/packs/base.json
++++ b/packs/base.json
+@@ -88,6 +88,9 @@
+     "module/build_r22_device_cplb.cpp",
+     "module/build_r22_device_cplb.s",
+     "module/build_r6d_base_release.s",
++    "module/build_b86_bridge_core.cpp",
++    "module/build_b86_bridge.cpp",
++    "module/build_b86_bridge.s",
+     "module/build_r6d_base_table.s"
+   ],
+   "works_with": [],
+@@ -282,7 +285,61 @@
+     "op1f_input_engines_1",
+     "op1f_rack_off",
+     "op1f_rack_again",
+-    "op1f_rack_back_1"
++    "op1f_rack_back_1",
++    "op1f_bridge_1",
++    "op1f_bridge_audio_join",
++    "op1f_bridge_arm",
++    "op1f_bridge_record_join",
++    "op1f_bridge_end",
++    "op1f_bridge_blocks",
++    "op1f_bridge_overruns",
++    "op1f_bridge_underruns",
++    "op1f_bridge_drops",
++    "op1f_bridge_dups",
++    "op1f_bridge_tracks",
++    "op1f_bridge_takes",
++    "op1f_bridge_split_takes",
++    "op1f_bridge_gated",
++    "op1f_bridge_clips",
++    "op1f_bridge_clip_misses",
++    "op1f_bridge_clip_mask",
++    "op1f_bridge_clip_start",
++    "op1f_bridge_clip_end",
++    "op1f_bridge_skips",
++    "op1f_bridge_track_blocks",
++    "op1f_bridge_last_mask",
++    "op1f_bridge_last_start",
++    "op1f_bridge_last_end",
++    "op1f_bridge_latch_split",
++    "op1f_bridge_audio_cycles",
++    "op1f_bridge_audio_peak",
++    "op1f_bridge_record_cycles",
++    "op1f_bridge_record_peak",
++    "op1f_bridge_stock_cycles",
++    "op1f_bridge_stock_peak",
++    "op1f_bridge_fill_cycles",
++    "op1f_bridge_fill_peak",
++    "op1f_bridge_playback_mute",
++    "op1f_bridge_take_active",
++    "op1f_bridge_live_mask",
++    "op1f_bridge_live_start",
++    "op1f_bridge_live_stop",
++    "op1f_bridge_tempo_follow",
++    "op1f_bridge_tempo_sets",
++    "op1f_bridge_bpm10",
++    "op1f_bridge_speed",
++    "op1f_bridge_set_target",
++    "op1f_bridge_monitor",
++    "op1f_bridge_usb_channels",
++    "op1f_bridge_usb_bits",
++    "op1f_bridge_usb_rate",
++    "op1f_bridge_usb_resampled",
++    "op1f_bridge_fmt_errors",
++    "op1f_bridge_fill",
++    "op1f_bridge_target",
++    "op1f_bridge_monitor_channels",
++    "op1f_bridge_input_monitor",
++    "op1f_bridge_clip_free"
+   ],
+   "pictures": [
+     {
+diff --git a/profiles/op1f-1.7.3.json b/profiles/op1f-1.7.3.json
+index 04d8842..d6e58b5 100644
+--- a/profiles/op1f-1.7.3.json
++++ b/profiles/op1f-1.7.3.json
+@@ -811,6 +811,27 @@
+    "sum": "0x7a196008",
+    "group": "base",
+    "name": "The entry of the tape list's copy of a tape."
++  },
++  {
++   "address": "0x8d4e4a00",
++   "length": 8,
++   "sum": "0x96b01073",
++   "group": "base",
++   "name": "The call of the USB host audio receive handler (0x11a0276c) in the smxUSBH audio class driver's event-1 path: R0 host context, R1 received buffer pointer, R2 byte length (the bridge's H1 site, base 86)."
++  },
++  {
++   "address": "0x11a07aa4",
++   "length": 8,
++   "sum": "0x769fc4ae",
++   "group": "base",
++   "name": "The entry of the L1 record function, called once per audio block from the tape block driver (the bridge's R1 site, base 86)."
++  },
++  {
++   "address": "0x8f00add0",
++   "length": 8,
++   "sum": "0x6a91dcf5",
++   "group": "base",
++   "name": "The entry of the record-stop helper that adds the selected track's clip (the bridge's R2 site, base 86)."
+   }
+  ],
+  "image": [
+@@ -1595,6 +1616,28 @@
+      "room": "op1f_map_copy_room",
+      "copies": 8,
+      "does": "A jump to ours, which runs the firmware's function (through a trampoline) unless under 2 MiB are free on the disk: then nothing is begun and the screen says DISK FULL."
++    },
++    {
++     "address": "0x8d4e4a00",
++     "form": "call",
++     "target": "op1f_bridge_usb_entry",
++     "does": "A call to our entry, which pushes the 8 interleaved 32-bit channels of the received packet (R1, R2 bytes) into the bridge's ring, then calls the stock receive handler at 0x11a0276c with the same arguments (the bridge sink, base 86)."
++    },
++    {
++     "address": "0x11a07aa4",
++     "form": "jump",
++     "target": "op1f_bridge_record_entry",
++     "room": "op1f_bridge_record_room",
++     "copies": 8,
++     "does": "A jump to ours, which runs the stock record step with a zero input block while a bridge pack is armed (stock keeps the recording state and slot bookkeeping) and writes the armed tracks 1 to 4, or 1 to 8 when 8 tracks v27 is there, from the pack's fill into the recording slots; otherwise it runs the stock record step as before (the bridge record join, base 86)."
++    },
++    {
++     "address": "0x8f00add0",
++     "form": "jump",
++     "target": "op1f_bridge_clip_entry",
++     "room": "op1f_bridge_clip_room",
++     "copies": 8,
++     "does": "A jump to ours, which runs the stock record-stop clip helper for the selected track, then adds a clip with the written frame range, clip-edge marks and fades for every other track the bridge wrote in the last take (the bridge record-stop clip wrapper, base 86)."
+     }
+    ]
+   }

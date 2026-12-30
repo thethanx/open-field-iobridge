@@ -31,12 +31,13 @@ python3 -I tools/pack_build.py check --pack /tmp/base.pack
 python3 -I tools/table_build.py --check --profile profiles/op1f-1.7.3.json
 ```
 
-Checks run for the 28 Dec 2026 build: build and pack check pass, release 0.56, no `___` wants, table check passes ("3 table(s): all as the profile gives them"), publish form check passes.
+Checks run for the 29 Dec 2026 build: build and pack check pass, release 0.56, no `___` wants, table check passes ("3 table(s): all as the profile gives them"), publish form check passes. The built base pack is 807,277 bytes with check CRC `0x0e600307`; boot shows release 0.56.
 
 ## Firmware words used (OS 1.7.3+0, derived from the owner's image)
 
 - Line input direct monitoring: input route `0x11902e44` (0 on, 2 off), input source `0x11902e48` (0 mic, 1 line, 2 radio, 3 USB, 4 ear), line-selected UI flag byte `0x8490cc90`.
 - Stock clip store: `0x8d4ed944` returns the store pointer; free record count at `+0x3840` (512 when full free); clip add `0x8d4ee574` returns -1 when no record is free; allocator `0x8d4edb68`.
-- Input monitor API: `op1f_bridge_input_monitor(card, on)`; clip store diagnostic: `op1f_bridge_clip_free()`.
+- Input monitor API: `op1f_bridge_input_monitor(card, on)`; clip store diagnostic: `op1f_bridge_clip_free()`; USB monitor callback `op1f_bridge_monitor_channels` (view only; the pack selects the pair with `op1f_bridge_monitor`).
+- Tempo follow words: tape speed `0x11905a0c` and stock clock ratio `0x11905a5c` (Q27), clock ratio timestamp `0x11905a64`, freshness check `0x8f01fac0`, external clock flag `0x84c6221c`. These are read only; the base changes the Field tempo through the stock tempo routine. There is no MIDI settings lock and no write to the Field sync mode or MIDI direction words.
 
 No firmware bytes are in the patch or this repository.

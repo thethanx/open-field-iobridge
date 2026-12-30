@@ -15,11 +15,11 @@
 // on `iobridge`. The page draws on the base's blank page:
 //   BLUE knob   select track 1..8
 //   RED knob    set the selected track's source (OFF, MONO 1..8, ST 1+2..7+8, MIDI)
-//   OCHRE knob  USB monitor pair (off, 1+2, 3+4, 5+6, 7+8; off by default)
+//   OCHRE knob  USB monitor pair (1+2 by default; off, 1+2, 3+4, 5+6, 7+8)
 //   GREY knob   latency target (low = 192 frames, about 4.4 ms; safe = 512 frames, about 11.6 ms)
 //   T1          close the page (the settings screen returns)
-// Track assignments are kept in iobridge.bin in the pack's hidden folder. USB monitor pair and latency
-// are the pack's two base options (level 6 options ask), kept in the unit's .options file.
+// Track assignments are kept in iobridge.bin in the pack's hidden folder. USB monitor pair and latency are
+// the pack's two base options (level 6 options ask), kept in the unit's .options file.
 //
 // 1/8" line input: when this pack joins the bridge it calls op1f_bridge_input_monitor(card, 1), and it
 // calls it again every frame while joined. The base sets the Field input to line (1/8" jack) with direct
@@ -32,9 +32,10 @@
 // pair from the same drained block that is written to tape (latency compensated: what is heard has
 // the ring target's delay and lines up with the recorded tape and the other tape tracks). The
 // master_out stage `iobridge_monitor` adds that stereo pair into the unit's output with saturation.
-// USB monitoring is silence with no stream, while priming, or when the monitor option is off (the
-// default: the 1/8" line monitor is the normal low-latency monitor, so the two do not double the
-// same source). Base 86's servo spreads its rare one-frame clock corrections smoothly over a block.
+// USB monitoring is on by default for USB channels 1+2; it is silence with no stream, while priming,
+// or when the monitor option is off. The 1/8" line monitor stays on too (turn USB MON off, or keep the
+// jack quiet, if both carry the same source). Base 86's servo spreads its rare one-frame clock corrections
+// smoothly over a block.
 //
 // Audio-thread rules in iobridge_block, iobridge_fill, iobridge_monitor_in and iobridge_monitor: no
 // line logged, no float, no division, no allocation, no base or firmware call. Settings changes on
@@ -99,6 +100,7 @@ enum {
     SOURCES = 14,                    // 0 OFF, 1..8 MONO 1..8, 9..12 STEREO pairs, 13 MIDI
     SOURCE_MIDI = 13,
     MONITORS = 5,                    // off, 1+2, 3+4, 5+6, 7+8
+    MONITOR_DEFAULT = 1,             // 1+2 on by default; USB monitoring works without a page change
     LATENCY_LOW = 0,
     LATENCY_SAFE = 1,
     LATENCIES = 2,
@@ -124,6 +126,8 @@ static i32 mon_left[BLOCK];
 static i32 mon_right[BLOCK];
 static volatile u32 mon_nonzero;
 static volatile u32 mon_live_calls;
+static volatile u32 mon_peak;          // largest absolute sample in the last monitor callback block
+static volatile u32 mon_stage_calls;   // master_out stage calls (valid blocks)
 static volatile u32 fill_calls;
 static volatile u32 mon_blocks;
 
@@ -201,13 +205,19 @@ extern "C" void iobridge_monitor_in(const int* left, const int* right, unsigned 
     (void)flags;
     u32 n = frames > (u32)BLOCK ? (u32)BLOCK : frames;
     u32 nz = 0u;
+    u32 peak = 0u;
     for (u32 i = 0; i < (u32)BLOCK; ++i) {
         i32 a = (i < n && left != 0) ? (i32)left[i] : 0;
         i32 b = (i < n && right != 0) ? (i32)right[i] : 0;
         mon_left[i] = a;
         mon_right[i] = b;
+        u32 ma = a < 0 ? 0u - (u32)a : (u32)a;
+        u32 mb = b < 0 ? 0u - (u32)b : (u32)b;
+        if (ma > peak) peak = ma;
+        if (mb > peak) peak = mb;
         if (a != 0 || b != 0) nz = 1u;
     }
+    mon_peak = peak;
     mon_nonzero = nz;
     mon_live_calls = mon_live_calls + 1u;
 }
@@ -216,6 +226,7 @@ extern "C" void iobridge_monitor_in(const int* left, const int* right, unsigned 
 extern "C" void iobridge_monitor(const Op1fBlock* now) OP1F_NAMED("iobridge_monitor");
 extern "C" void iobridge_monitor(const Op1fBlock* now) {
     if (now == 0 || now->bytes < (u32)BLOCK_LEVEL_6) return;
+    mon_stage_calls = mon_stage_calls + 1u;
     if (now->left == 0 || now->right == 0) return;
     if (mon_nonzero == 0u) return;
     u32 n = now->frames;
@@ -484,7 +495,7 @@ extern "C" void iobridge_frame(const Op1fFrame* now) {
         state.started = 1u;
         state.last_ms = now->ms;
         state.sel = 0;
-        state.monitor_opt = 0u;                               // USB monitor off: the 1/8" line monitor is default
+        state.monitor_opt = (u32)MONITOR_DEFAULT;              // USB monitor 1+2 on by default
         state.latency_opt = (u32)LATENCY_LOW;
         state.clip_free = -1;
         state.clip_warn = -1;
@@ -541,7 +552,6 @@ extern "C" void iobridge_frame(const Op1fFrame* now) {
         close_req = 0u;
         op1f_page_close(&op1f_card_iobridge);
     }
-
     u32 shown = now->page == &op1f_card_iobridge ? 1u : 0u;
     if (shown && !state.shown) {
         op1f_log(3, LOG_FILE, 9, "iobridge: page opened");
@@ -675,12 +685,12 @@ extern "C" void iobridge_frame(const Op1fFrame* now) {
         if (state.countdown == 4u) {                          // one status line every 2 s while running
             state.countdown = 0u;
             op1f_log(3, LOG_FILE, 16,
-                     "iobridge: usb=%uch/%ubit/%uHz resample=%u fill=%u tgt=%u blocks=%u fills=%u takes=%u under=%u over=%u drop=%u dup=%u mon_calls=%u mon_blocks=%u mon_sel=%x fmt_err=%u",
+                     "iobridge: usb=%uch/%ubit/%uHz resample=%u fill=%u tgt=%u blocks=%u fills=%u takes=%u under=%u over=%u drop=%u dup=%u mon_calls=%u mon_stage=%u mon_blocks=%u mon_sel=%x mon_peak=%x fmt_err=%u",
                      ch, bits, rate, word(&op1f_bridge_usb_resampled), word(&op1f_bridge_fill),
                      state.applied_target, word(&op1f_bridge_blocks), fill_calls, word(&op1f_bridge_takes),
                      word(&op1f_bridge_underruns), word(&op1f_bridge_overruns), word(&op1f_bridge_drops),
-                     word(&op1f_bridge_dups), mon_live_calls, mon_blocks, word(&op1f_bridge_monitor_channels),
-                     word(&op1f_bridge_fmt_errors));
+                     word(&op1f_bridge_dups), mon_live_calls, mon_stage_calls, mon_blocks,
+                     word(&op1f_bridge_monitor_channels), mon_peak, word(&op1f_bridge_fmt_errors));
         }
     }
 }
